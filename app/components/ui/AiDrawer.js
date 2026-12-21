@@ -13,6 +13,7 @@ export default function AiDrawer({ onAiAction, loadingAction, className = '' }) 
       <div className="ai-drawer-inner">
         {DRAWER_ITEMS.map((item, i) => (
           <button
+            type="button"
             key={item.action}
             className={`seg-cell min-w-[28px] shrink-0 ${i > 0 ? 'border-partition-l' : ''} ${i === DRAWER_ITEMS.length - 1 ? 'border-partition-r' : ''} ${loadingAction === item.action ? 'text-active-pulse animate-pulse' : ''}`}
             title={item.title}
@@ -24,6 +25,7 @@ export default function AiDrawer({ onAiAction, loadingAction, className = '' }) 
         ))}
       </div>
       <button
+        type="button"
         className={`seg-cell min-w-[28px] shrink-0 transition-colors ${loadingAction === 'hint' ? 'text-active-pulse animate-pulse' : ''}`}
         title="Hint"
         disabled={!!loadingAction}

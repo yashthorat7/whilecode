@@ -19,6 +19,8 @@ export default function SidePanels({
   globalError,
   onAiAction,
   loadingAction,
+  aiError,
+  onClearAiError,
   complexity,
   fontSize,
   onResetOutput,
@@ -119,6 +121,8 @@ export default function SidePanels({
                 updateNotes={updateTabNotes}
                 onAiAction={onAiAction}
                 loadingAction={loadingAction}
+                aiError={aiError}
+                onClearAiError={onClearAiError}
                 fontSize={fontSize}
               />
             </div>

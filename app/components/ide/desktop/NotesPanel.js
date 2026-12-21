@@ -6,6 +6,8 @@ export default function NotesPanel({
   updateNotes,
   onAiAction,
   loadingAction,
+  aiError,
+  onClearAiError,
   fontSize = 14,
 }) {
   return (
@@ -19,8 +21,21 @@ export default function NotesPanel({
           onChange={e => updateNotes(e.target.value)}
           spellCheck={false}
         />
+        {aiError && (
+          <button
+            type="button"
+            onClick={onClearAiError}
+            title="Dismiss AI error"
+            className="mx-2 mb-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-left text-[11px] break-words"
+            style={{ color: 'var(--c-error)' }}
+          >
+            AI error: {aiError}
+          </button>
+        )}
         <AiDrawer
-          className="absolute right-2 bottom-2 z-10 opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+          className={`absolute right-2 bottom-2 z-10 transition-opacity duration-300 ${
+            loadingAction ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
           onAiAction={onAiAction}
           loadingAction={loadingAction}
         />

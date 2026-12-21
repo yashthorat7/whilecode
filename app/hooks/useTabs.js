@@ -136,10 +136,10 @@ export function useTabs() {
     }
   };
 
-  const updateActiveTab = partial => {
+  const updateActiveTab = (partial, tabId = activeTabId) => {
     setTabs(prev =>
       prev.map(t => {
-        if (t.id !== activeTabId) return t;
+        if (t.id !== tabId) return t;
         const updated = { ...t, ...partial };
         if (partial.code) {
           const dynamicName = getDynamicName(partial.code);

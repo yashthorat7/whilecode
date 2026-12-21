@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import TabBar from './components/ide/desktop/TabBar';
 import EditorPanel from './components/ide/desktop/EditorPanel';
 import Toolbar from './components/ide/desktop/Toolbar';
@@ -40,7 +40,12 @@ export default function Page() {
   } = useTabs();
   const { theme, toggleTheme } = useTheme();
   const { run, isRunning, globalError, clearError } = useCodeExecution();
-  const { ask, loadingAction } = useAiAssistant();
+  const { ask, loadingAction, aiError, clearAiError } = useAiAssistant();
+  const aiHistoryRef = useRef({});
+
+  useEffect(() => {
+    clearAiError();
+  }, [activeTabId, clearAiError]);
 
   const handleResize = deltaX => {
     const pct = (deltaX / window.innerWidth) * 100;
@@ -87,21 +92,34 @@ export default function Page() {
 
   const handleAiAction = async action => {
     if (!activeTab || loadingAction) return;
+    const targetTab = activeTab;
+    const targetTabId = targetTab.id;
     const prompts = {
-      search: activeTab.notes || 'Find a coding problem.',
+      search: targetTab.notes || 'Find a coding problem.',
       solution: 'Write a complete solution based on the notes and test cases.',
       inspect: 'Inspect the code and test results. Determine complexity and any bugs.',
       hint: 'Give me soft hints only, do not reveal the answer.',
     };
-    const result = await ask(prompts[action], activeTab, action);
+    const prompt = prompts[action];
+    const tabHistory = aiHistoryRef.current[targetTabId] || [];
+    const result = await ask(prompt, targetTab, action, tabHistory);
     if (!result) return;
+
+    const assistantSummary = result.thought || result.notes || result.complexity || '';
+    if (assistantSummary) {
+      aiHistoryRef.current[targetTabId] = [
+        ...tabHistory,
+        { role: 'user', content: `[${action}] ${prompt}` },
+        { role: 'assistant', content: assistantSummary },
+      ].slice(-10);
+    }
 
     const updates = {};
 
     const codeAction = result.plan?.codeAction || (result.code ? 'replace' : 'keep');
     if (codeAction === 'replace' && result.code) {
       let finalCode = result.code;
-      if (isDefaultOrTrivialCode(activeTab?.code)) {
+      if (isDefaultOrTrivialCode(targetTab?.code)) {
         finalCode = stripDefaultBoilerplateComment(finalCode);
       }
       updates.code = finalCode;
@@ -113,7 +131,7 @@ export default function Page() {
 
     if (result.notes) {
       if (notesAction === 'append') {
-        const existing = (activeTab.notes || '').trim();
+        const existing = (targetTab.notes || '').trim();
         updates.notes = existing ? `${existing}\n\n${result.notes}` : result.notes;
       } else if (notesAction === 'replace') {
         updates.notes = result.notes;
@@ -133,7 +151,7 @@ export default function Page() {
       }));
 
       if (testCasesAction === 'append') {
-        const existingCases = activeTab.testCases || [];
+        const existingCases = targetTab.testCases || [];
         const existingKeys = new Set(
           existingCases.map(tc => `${(tc.input || '').trim()}::${(tc.output || '').trim()}`)
         );
@@ -152,7 +170,7 @@ export default function Page() {
     }
 
     if (Object.keys(updates).length > 0) {
-      updateActiveTab(updates);
+      updateActiveTab(updates, targetTabId);
     }
   };
 
@@ -206,6 +224,8 @@ export default function Page() {
             globalError={globalError}
             onAiAction={handleAiAction}
             loadingAction={loadingAction}
+            aiError={aiError}
+            onClearAiError={clearAiError}
             complexity={activeTab?.complexity}
             fontSize={fontSize}
             onResetOutput={handleResetOutput}
