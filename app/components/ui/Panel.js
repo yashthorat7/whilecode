@@ -1,6 +1,6 @@
-export default function Panel({ children, className = '', header, actions }) {
+export default function Panel({ children, className = '', header, actions, ...props }) {
   return (
-    <div className={`panel relative ${className}`}>
+    <div {...props} className={`panel relative ${className}`}>
       {header ? (
         <div className="panel-header">
           <span>{header}</span>

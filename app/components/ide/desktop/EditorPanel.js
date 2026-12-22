@@ -1,25 +1,31 @@
 import Panel from '../../ui/Panel';
 import CodeEditor from '../CodeEditor';
-import { useCtrlWheelZoom } from '@/app/hooks/usePanelFontSizes';
 
 export default function EditorPanel({
   activeTab,
   updateTabCode,
   fontSize,
-  onFontSizeStep,
   theme,
   onRun,
   onSaveShortcut,
   isRunning,
   editorApiRef,
 }) {
-  const contentRef = useCtrlWheelZoom(onFontSizeStep);
-
-  if (!activeTab) return <Panel className="relative z-10 -mt-px flex-1 rounded-tl-none" />;
+  if (!activeTab) {
+    return (
+      <Panel
+        data-font-panel="editor"
+        className="relative z-10 -mt-px flex-1 rounded-tl-none"
+      />
+    );
+  }
 
   return (
-    <Panel className="relative z-10 flex-1 overflow-hidden rounded-tl-none p-0">
-      <div ref={contentRef} className="h-full w-full min-h-0">
+    <Panel
+      data-font-panel="editor"
+      className="relative z-10 flex-1 overflow-hidden rounded-tl-none p-0"
+    >
+      <div className="h-full w-full min-h-0">
         <CodeEditor
           value={activeTab.code}
           language={activeTab.language}

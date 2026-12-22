@@ -17,7 +17,7 @@ import { useTheme } from './hooks/useTheme';
 import { useCodeExecution } from './hooks/useCodeExecution';
 import { useAiAssistant } from './hooks/useAiAssistant';
 import { useTimer } from './hooks/useTimer';
-import { usePanelFontSizes, useCtrlWheelZoom } from './hooks/usePanelFontSizes';
+import { usePanelFontSizes } from './hooks/usePanelFontSizes';
 import {
   FONT_SIZE_RANGE,
   isDefaultOrTrivialCode,
@@ -32,20 +32,7 @@ const RIGHT_PANE_MIN_PX = 100;
 const RIGHT_PANE_COLLAPSE_PX = 60;
 
 export default function Page() {
-  const { globalFontSize, panelFontSizes, setGlobalFontSize, stepPanelFontSize } =
-    usePanelFontSizes();
-  const handleIoFontStep = useCallback(delta => stepPanelFontSize('io', delta), [stepPanelFontSize]);
-  const handleEditorFontStep = useCallback(
-    delta => stepPanelFontSize('editor', delta),
-    [stepPanelFontSize]
-  );
-  const handleNotesFontStep = useCallback(
-    delta => stepPanelFontSize('notes', delta),
-    [stepPanelFontSize]
-  );
-  const handleAiFontStep = useCallback(delta => stepPanelFontSize('ai', delta), [stepPanelFontSize]);
-  const inputContentRef = useCtrlWheelZoom(handleIoFontStep);
-  const outputContentRef = useCtrlWheelZoom(handleIoFontStep);
+  const { globalFontSize, panelFontSizes, setGlobalFontSize } = usePanelFontSizes();
   const fontSize = globalFontSize;
   const setFontSize = setGlobalFontSize;
   const [showRightPane, setShowRightPane] = useState(true);
@@ -669,7 +656,6 @@ export default function Page() {
                 activeTab={activeTab}
                 updateTabCode={updateTabCode}
                 fontSize={panelFontSizes.editor}
-                onFontSizeStep={handleEditorFontStep}
                 theme={theme}
                 onRun={tab => run(tab, updateTestCase)}
                 onSaveShortcut={() => setIsSaveModalOpen(p => !p)}
@@ -702,6 +688,7 @@ export default function Page() {
                 className="flex min-h-0 min-w-0 shrink-0 flex-col"
               >
                 <Panel
+                  data-font-panel="io"
                   className="min-h-0 flex-1"
                   header={
                     <button
@@ -726,7 +713,7 @@ export default function Page() {
                   }
                 >
                   {!ioCollapsed && (
-                    <div ref={inputContentRef} className="flex h-full min-h-0 flex-1 flex-col">
+                    <div className="flex h-full min-h-0 flex-1 flex-col">
                       <InputList
                         testCases={activeTab?.testCases || []}
                         removeTestCase={removeTestCase}
@@ -748,6 +735,7 @@ export default function Page() {
 
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <Panel
+                  data-font-panel="io"
                   className="min-h-0 flex-1"
                   header={
                     <button
@@ -762,7 +750,7 @@ export default function Page() {
                   actions={<span className="header-badge">{activeTab?.complexity || '-- --'}</span>}
                 >
                   {!ioCollapsed && (
-                    <div ref={outputContentRef} className="flex h-full min-h-0 flex-1 flex-col">
+                    <div className="flex h-full min-h-0 flex-1 flex-col">
                       <OutputList
                         testCases={activeTab?.testCases || []}
                         globalError={globalError}
@@ -813,8 +801,6 @@ export default function Page() {
               aiError={aiError}
               notesFontSize={panelFontSizes.notes}
               aiFontSize={panelFontSizes.ai}
-              onNotesFontSizeStep={handleNotesFontStep}
-              onAiFontSizeStep={handleAiFontStep}
               notesCollapsed={notesCollapsed}
               setNotesCollapsed={setNotesCollapsed}
               chatCollapsed={chatCollapsed}

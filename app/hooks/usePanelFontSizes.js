@@ -20,6 +20,8 @@ const createUniformSizes = size => {
   };
 };
 
+const FONT_PANELS = new Set(['editor', 'io', 'notes', 'ai']);
+
 export function usePanelFontSizes() {
   const [sizes, setSizes] = useState(() => createUniformSizes(FONT_SIZE_RANGE.default));
   const hydratedRef = useRef(false);
@@ -69,48 +71,31 @@ export function usePanelFontSizes() {
     });
   }, []);
 
+  useEffect(() => {
+    const handleWheel = e => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      const panel =
+        e.target instanceof Element
+          ? e.target.closest('[data-font-panel]')?.getAttribute('data-font-panel')
+          : null;
+      if (!panel || !FONT_PANELS.has(panel)) return;
+      if (!e.deltaY) return;
+      e.preventDefault();
+      e.stopPropagation();
+      stepPanelFontSize(panel, e.deltaY < 0 ? 1 : -1);
+    };
+
+    // capture phase so monaco doesnt eat ctrl wheel
+    window.addEventListener('wheel', handleWheel, { passive: false, capture: true });
+    return () => {
+      window.removeEventListener('wheel', handleWheel, { capture: true });
+    };
+  }, [stepPanelFontSize]);
+
   return {
     globalFontSize: sizes.global,
     panelFontSizes: sizes,
     setGlobalFontSize,
     stepPanelFontSize,
   };
-}
-
-export function useCtrlWheelZoom(onStep) {
-  const onStepRef = useRef(onStep);
-  const cleanupRef = useRef(null);
-
-  useEffect(() => {
-    onStepRef.current = onStep;
-  }, [onStep]);
-
-  useEffect(() => {
-    return () => {
-      cleanupRef.current?.();
-      cleanupRef.current = null;
-    };
-  }, []);
-
-  return useCallback(el => {
-    if (cleanupRef.current) {
-      cleanupRef.current();
-      cleanupRef.current = null;
-    }
-    if (!el) return;
-
-    const handleWheel = e => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      if (!e.deltaY) return;
-      e.preventDefault();
-      e.stopPropagation();
-      onStepRef.current?.(e.deltaY < 0 ? 1 : -1);
-    };
-
-    // capture phase so monaco doesnt eat ctrl wheel
-    el.addEventListener('wheel', handleWheel, { passive: false, capture: true });
-    cleanupRef.current = () => {
-      el.removeEventListener('wheel', handleWheel, { capture: true });
-    };
-  }, []);
 }

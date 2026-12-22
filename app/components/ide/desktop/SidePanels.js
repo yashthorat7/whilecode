@@ -24,8 +24,6 @@ export default function SidePanels({
   aiError,
   notesFontSize,
   aiFontSize,
-  onNotesFontSizeStep,
-  onAiFontSizeStep,
   notesCollapsed,
   setNotesCollapsed,
   chatCollapsed,
@@ -163,7 +161,6 @@ export default function SidePanels({
             notes={activeTab?.notes}
             updateNotes={updateTabNotes}
             fontSize={notesFontSize}
-            onFontSizeStep={onNotesFontSizeStep}
             isCollapsed={notesCollapsed}
             onToggleCollapse={toggleNotes}
             mode={notesMode}
@@ -185,7 +182,6 @@ export default function SidePanels({
             loading={!!loadingAction}
             aiError={aiError}
             fontSize={aiFontSize}
-            onFontSizeStep={onAiFontSizeStep}
             isCollapsed={chatCollapsed}
             onToggleCollapse={toggleChat}
             composerRef={composerRef}
