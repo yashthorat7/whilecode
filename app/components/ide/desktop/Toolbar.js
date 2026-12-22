@@ -1,29 +1,56 @@
-import { FileText, Download, Moon, Sun } from 'lucide-react';
+import { Download, Moon, Sun, PanelRight, Clock } from 'lucide-react';
 import Button from '../../ui/Button';
 import SegmentedButton from '../../ui/SegmentedButton';
+import { FONT_SIZE_RANGE } from '@/app/utils/constants';
 
 export default function Toolbar({
   fontSize,
   setFontSize,
-  showNotes,
-  setShowNotes,
+  showRightPane,
+  setShowRightPane,
   onDownload,
   isSaveModalOpen,
   theme,
   toggleTheme,
+  timer,
 }) {
   return (
-    <div className="mb-2 flex h-7 items-center justify-end gap-2">
+    <div className="mb-2 flex h-7 shrink-0 items-center justify-end gap-2">
+      {/* Desktop-only persistent expanding Timer capsule */}
+      {timer && (
+        <div className="hidden md:flex">
+          <div
+            className="timer-capsule"
+            style={{ width: timer.isExpanded ? 74 : 28 }}
+            onDoubleClick={timer.resetAndCollapse}
+            title="Timer"
+          >
+            <button
+              type="button"
+              onClick={timer.toggleExpand}
+              className="flex h-full w-[26px] shrink-0 items-center justify-center transition-colors hover:text-zinc-200"
+              title="Timer"
+            >
+              <Clock className="h-3.5 w-3.5" strokeWidth={1.5} />
+            </button>
+            <button
+              type="button"
+              onClick={timer.toggleRunning}
+              className={`flex h-full items-center pr-2 font-mono text-xs tabular-nums transition-opacity duration-150 ${
+                timer.isExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'
+              }`}
+              style={{ color: timer.isRunning ? 'var(--text-primary)' : 'var(--text-muted)' }}
+              title="Timer"
+            >
+              {timer.formatted}
+            </button>
+          </div>
+        </div>
+      )}
+
       <SegmentedButton>
         <button
-          onClick={() => setShowNotes(!showNotes)}
-          className="seg-cell"
-          style={showNotes ? { color: 'var(--text-primary)' } : undefined}
-          title="Notes"
-        >
-          <FileText className="h-3.5 w-3.5" strokeWidth={1.5} />
-        </button>
-        <button
+          type="button"
           onClick={onDownload}
           className="seg-cell"
           style={isSaveModalOpen ? { color: 'var(--text-primary)' } : undefined}
@@ -37,18 +64,21 @@ export default function Toolbar({
           </span>
           <div className="absolute inset-0 flex">
             <button
+              type="button"
               className="flex-1"
-              onClick={() => setFontSize(s => Math.max(10, s - 1))}
+              onClick={() => setFontSize(s => Math.max(FONT_SIZE_RANGE.min, s - 1))}
               title="Decrease size"
             />
             <button
+              type="button"
               className="flex-1"
-              onClick={() => setFontSize(s => Math.min(30, s + 1))}
+              onClick={() => setFontSize(s => Math.min(FONT_SIZE_RANGE.max, s + 1))}
               title="Increase size"
             />
           </div>
         </div>
         <button
+          type="button"
           onClick={toggleTheme}
           className="seg-cell"
           title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
@@ -59,10 +89,18 @@ export default function Toolbar({
             <Sun className="h-3.5 w-3.5" strokeWidth={1.5} />
           )}
         </button>
+        <button
+          type="button"
+          onClick={() => setShowRightPane(p => !p)}
+          className="seg-cell"
+          title="Right panel"
+        >
+          <PanelRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+        </button>
       </SegmentedButton>
 
       <Button
-        href="https://github.com/yashthorat7"
+        href="https://github.com/yashthorat7/whilecode"
         target="_blank"
         rel="noopener noreferrer"
         title="GitHub"

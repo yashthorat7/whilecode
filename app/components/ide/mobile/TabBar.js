@@ -50,7 +50,7 @@ export default function TabBar({
         </button>
 
         <Button
-          href="https://github.com/yashthorat7"
+          href="https://github.com/yashthorat7/whilecode"
           target="_blank"
           rel="noopener noreferrer"
           className="flex !h-7 !w-7 !min-w-[28px] items-center justify-center !p-0"
