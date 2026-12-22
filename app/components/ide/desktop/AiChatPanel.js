@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { Eraser } from 'lucide-react';
 import Panel from '../../ui/Panel';
+import { useCtrlWheelZoom } from '@/app/hooks/usePanelFontSizes';
 
 function renderChatInline(text, keyPrefix = 'ci') {
   if (!text) return null;
@@ -113,6 +114,7 @@ export default function AiChatPanel({
   loading,
   aiError,
   fontSize = 14,
+  onFontSizeStep,
   isCollapsed,
   onToggleCollapse,
   composerRef,
@@ -121,6 +123,7 @@ export default function AiChatPanel({
   const endRef = useRef(null);
   const internalRef = useRef(null);
   const inputRef = composerRef || internalRef;
+  const contentRef = useCtrlWheelZoom(onFontSizeStep);
 
   useEffect(() => {
     if (!isCollapsed && endRef.current) {
@@ -160,6 +163,7 @@ export default function AiChatPanel({
     >
       {!isCollapsed && (
         <div
+          ref={contentRef}
           className="panel-list select-text"
           onClick={e => {
             if (e.target === e.currentTarget) {

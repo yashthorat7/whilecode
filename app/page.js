@@ -17,6 +17,7 @@ import { useTheme } from './hooks/useTheme';
 import { useCodeExecution } from './hooks/useCodeExecution';
 import { useAiAssistant } from './hooks/useAiAssistant';
 import { useTimer } from './hooks/useTimer';
+import { usePanelFontSizes, useCtrlWheelZoom } from './hooks/usePanelFontSizes';
 import {
   FONT_SIZE_RANGE,
   isDefaultOrTrivialCode,
@@ -31,7 +32,22 @@ const RIGHT_PANE_MIN_PX = 100;
 const RIGHT_PANE_COLLAPSE_PX = 60;
 
 export default function Page() {
-  const [fontSize, setFontSize] = useState(FONT_SIZE_RANGE.default);
+  const { globalFontSize, panelFontSizes, setGlobalFontSize, stepPanelFontSize } =
+    usePanelFontSizes();
+  const handleIoFontStep = useCallback(delta => stepPanelFontSize('io', delta), [stepPanelFontSize]);
+  const handleEditorFontStep = useCallback(
+    delta => stepPanelFontSize('editor', delta),
+    [stepPanelFontSize]
+  );
+  const handleNotesFontStep = useCallback(
+    delta => stepPanelFontSize('notes', delta),
+    [stepPanelFontSize]
+  );
+  const handleAiFontStep = useCallback(delta => stepPanelFontSize('ai', delta), [stepPanelFontSize]);
+  const inputContentRef = useCtrlWheelZoom(handleIoFontStep);
+  const outputContentRef = useCtrlWheelZoom(handleIoFontStep);
+  const fontSize = globalFontSize;
+  const setFontSize = setGlobalFontSize;
   const [showRightPane, setShowRightPane] = useState(true);
   const [leftWidth, setLeftWidth] = useState(DEFAULT_LEFT_WIDTH);
   const [ioHeightPct, setIoHeightPct] = useState(DEFAULT_IO_HEIGHT_PCT);
@@ -101,7 +117,6 @@ export default function Page() {
     });
   }, [leftWidth, getLeftPctForRightPx]);
 
-  // Measure left horizontal I/O divider Y for right-pane crosshair (+) snap
   useEffect(() => {
     const updateIoSplit = () => {
       if (!leftPaneRef.current || ioCollapsed) {
@@ -126,7 +141,6 @@ export default function Page() {
     clearAiError();
   }, [activeTabId, clearAiError]);
 
-  // Global keyboard shortcuts (single source of truth matches app/utils/shortcuts.js)
   useEffect(() => {
     const onKeyDown = e => {
       const mod = e.metaKey || e.ctrlKey;
@@ -243,7 +257,6 @@ export default function Page() {
       return;
     }
 
-    // Crosshair (+) snap: align flush with right Notes/AI divider when visible & expanded
     let targetIoPx = rawIoPx;
     const targetSplitTop = totalHeight - targetIoPx - HANDLE_H;
     if (
@@ -424,6 +437,7 @@ export default function Page() {
       clearChatMessages,
       ioHeightPct,
       setActiveTabId,
+      setFontSize,
       tabs,
       theme,
       timer,
@@ -501,12 +515,10 @@ export default function Page() {
     const editorCommand = actions.editorCommand || null;
     const isRevertCmd = editorCommand === 'undo' || editorCommand === 'redo';
 
-    // Execute real Monaco command (Ctrl+Z / Ctrl+Y / format / etc.) on active tab
     if (editorCommand && targetTabId === activeTabId) {
       editorApiRef.current?.runCommand(editorCommand);
     }
 
-    // Resolve code action (strict minimal: only replace when changed & not reverting via Monaco)
     const codeAction = actions.code?.mode || result.plan?.codeAction || 'keep';
     const codeContent = actions.code?.content ?? result.code;
     if (!isRevertCmd && codeAction === 'replace' && codeContent) {
@@ -515,7 +527,6 @@ export default function Page() {
         finalCode = stripDefaultBoilerplateComment(finalCode);
       }
       if (finalCode.trim() !== (targetTab.code || '').trim()) {
-        // Use Monaco executeEdits when targeting active tab to preserve native Ctrl+Z stack
         if (targetTabId === activeTabId && editorApiRef.current?.applyEdit) {
           editorApiRef.current.applyEdit(finalCode);
         } else {
@@ -524,7 +535,6 @@ export default function Page() {
       }
     }
 
-    // Resolve notes action (only mutate when content actually changes)
     const notesAction = actions.notes?.mode || result.plan?.notesAction || 'keep';
     const notesContent = actions.notes?.content ?? result.notes;
     if (notesContent && (notesAction === 'append' || notesAction === 'replace')) {
@@ -539,7 +549,6 @@ export default function Page() {
       }
     }
 
-    // Resolve testCases action
     const testCasesAction = actions.testCases?.mode || result.plan?.testCasesAction || 'keep';
     const testCasesItems = actions.testCases?.items ?? result.testCases;
     if (Array.isArray(testCasesItems) && testCasesItems.length > 0) {
@@ -587,7 +596,6 @@ export default function Page() {
 
     let replyText = result.reply || result.thought || 'Done.';
 
-    // Optional single-cycle code execution requested by AI
     if ((result.runCodeFirst || actions.runCode) && !isRunning) {
       const tabToRun = { ...targetTab, ...updates };
       const runResult = await run(tabToRun, updateTestCase);
@@ -609,7 +617,6 @@ export default function Page() {
 
   return (
     <main className="flex h-[100svh] w-full flex-col overflow-hidden p-2 md:flex-row">
-      {/* Desktop Split Focus (Layout A) */}
       <div className="hidden h-full w-full flex-col overflow-hidden md:flex">
         <div className="flex shrink-0 items-center justify-between gap-2">
           <div
@@ -661,7 +668,8 @@ export default function Page() {
               <EditorPanel
                 activeTab={activeTab}
                 updateTabCode={updateTabCode}
-                fontSize={fontSize}
+                fontSize={panelFontSizes.editor}
+                onFontSizeStep={handleEditorFontStep}
                 theme={theme}
                 onRun={tab => run(tab, updateTestCase)}
                 onSaveShortcut={() => setIsSaveModalOpen(p => !p)}
@@ -718,12 +726,14 @@ export default function Page() {
                   }
                 >
                   {!ioCollapsed && (
-                    <InputList
-                      testCases={activeTab?.testCases || []}
-                      removeTestCase={removeTestCase}
-                      updateTestCase={updateTestCase}
-                      fontSize={fontSize}
-                    />
+                    <div ref={inputContentRef} className="flex h-full min-h-0 flex-1 flex-col">
+                      <InputList
+                        testCases={activeTab?.testCases || []}
+                        removeTestCase={removeTestCase}
+                        updateTestCase={updateTestCase}
+                        fontSize={panelFontSizes.io}
+                      />
+                    </div>
                   )}
                 </Panel>
               </div>
@@ -752,11 +762,13 @@ export default function Page() {
                   actions={<span className="header-badge">{activeTab?.complexity || '-- --'}</span>}
                 >
                   {!ioCollapsed && (
-                    <OutputList
-                      testCases={activeTab?.testCases || []}
-                      globalError={globalError}
-                      fontSize={fontSize}
-                    />
+                    <div ref={outputContentRef} className="flex h-full min-h-0 flex-1 flex-col">
+                      <OutputList
+                        testCases={activeTab?.testCases || []}
+                        globalError={globalError}
+                        fontSize={panelFontSizes.io}
+                      />
+                    </div>
                   )}
                 </Panel>
               </div>
@@ -799,7 +811,10 @@ export default function Page() {
               onClearAiChat={() => activeTabId && clearChatMessages(activeTabId)}
               loadingAction={loadingAction}
               aiError={aiError}
-              fontSize={fontSize}
+              notesFontSize={panelFontSizes.notes}
+              aiFontSize={panelFontSizes.ai}
+              onNotesFontSizeStep={handleNotesFontStep}
+              onAiFontSizeStep={handleAiFontStep}
               notesCollapsed={notesCollapsed}
               setNotesCollapsed={setNotesCollapsed}
               chatCollapsed={chatCollapsed}
@@ -814,7 +829,6 @@ export default function Page() {
         </div>
       </div>
 
-      {/* Mobile View */}
       <div className="flex h-full w-full flex-col md:hidden">
         <div style={{ flexBasis: `${topHeight}%` }} className="min-h-0">
           <MobileEditorPanel

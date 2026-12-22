@@ -22,7 +22,10 @@ export default function SidePanels({
   onClearAiChat,
   loadingAction,
   aiError,
-  fontSize,
+  notesFontSize,
+  aiFontSize,
+  onNotesFontSizeStep,
+  onAiFontSizeStep,
   notesCollapsed,
   setNotesCollapsed,
   chatCollapsed,
@@ -67,7 +70,6 @@ export default function SidePanels({
 
     const relY = clientY - rect.top;
 
-    // Top snap: collapse NOTES to header-only 28px
     if (relY < HEADER_HEIGHT_PX + SNAP_THRESHOLD_PX) {
       if (!notesCollapsed) {
         lastNotesPctRef.current = notesPct;
@@ -77,7 +79,6 @@ export default function SidePanels({
       return;
     }
 
-    // Bottom snap: collapse AI to header-only 28px
     if (totalHeight - relY < HEADER_HEIGHT_PX + SNAP_THRESHOLD_PX) {
       if (!chatCollapsed) {
         lastNotesPctRef.current = notesPct;
@@ -87,7 +88,6 @@ export default function SidePanels({
       return;
     }
 
-    // Align top edge of right ResizeHandle (availH * notesPct / 100) with left ioSplitTopPx
     let targetNotesPx = relY - HANDLE_HEIGHT_PX / 2;
     if (
       typeof ioSplitTopPx === 'number' &&
@@ -162,7 +162,8 @@ export default function SidePanels({
             tabId={activeTabId}
             notes={activeTab?.notes}
             updateNotes={updateTabNotes}
-            fontSize={fontSize}
+            fontSize={notesFontSize}
+            onFontSizeStep={onNotesFontSizeStep}
             isCollapsed={notesCollapsed}
             onToggleCollapse={toggleNotes}
             mode={notesMode}
@@ -183,7 +184,8 @@ export default function SidePanels({
             onClear={onClearAiChat}
             loading={!!loadingAction}
             aiError={aiError}
-            fontSize={fontSize}
+            fontSize={aiFontSize}
+            onFontSizeStep={onAiFontSizeStep}
             isCollapsed={chatCollapsed}
             onToggleCollapse={toggleChat}
             composerRef={composerRef}

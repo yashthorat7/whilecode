@@ -15,6 +15,7 @@ export const STORAGE_KEYS = {
   TABS: 'cp-tabs',
   ACTIVE_TAB: 'cp-active-tab',
   THEME: 'cp-theme',
+  FONT_SIZES: 'cp-font-sizes',
 };
 
 export const LANGUAGE_OPTIONS = [

@@ -3,18 +3,21 @@
 import { useState } from 'react';
 import Panel from '../../ui/Panel';
 import LiveMarkdownEditor from '../shared/LiveMarkdownEditor';
+import { useCtrlWheelZoom } from '@/app/hooks/usePanelFontSizes';
 
 export default function NotesPanel({
   tabId,
   notes,
   updateNotes,
   fontSize = 14,
+  onFontSizeStep,
   isCollapsed,
   onToggleCollapse,
   mode: controlledMode,
   onToggleMode,
 }) {
   const [internalMode, setInternalMode] = useState('md');
+  const contentRef = useCtrlWheelZoom(onFontSizeStep);
   const mode = controlledMode ?? internalMode;
   const handleToggleMode = onToggleMode ?? (() => setInternalMode(m => (m === 'md' ? 'raw' : 'md')));
 
@@ -40,13 +43,15 @@ export default function NotesPanel({
       }
     >
       {!isCollapsed && (
-        <LiveMarkdownEditor
-          key={tabId || 'notes'}
-          value={notes || ''}
-          onChange={updateNotes}
-          fontSize={fontSize}
-          mode={mode}
-        />
+        <div ref={contentRef} className="flex h-full min-h-0 flex-1 flex-col">
+          <LiveMarkdownEditor
+            key={tabId || 'notes'}
+            value={notes || ''}
+            onChange={updateNotes}
+            fontSize={fontSize}
+            mode={mode}
+          />
+        </div>
       )}
     </Panel>
   );
