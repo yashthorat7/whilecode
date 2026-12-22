@@ -57,6 +57,8 @@ export function useTabs() {
       { id: crypto.randomUUID(), input: '6', output: '720', expectedOutput: '720', status: 'idle' },
     ],
     createdAt: Date.now(),
+    chatMessages: [],
+    chatSummary: '',
   });
 
   const migrate = tab => ({
@@ -65,6 +67,8 @@ export function useTabs() {
     language: tab.language || 'cpp',
     notes: tab.notes ?? '',
     complexity: tab.complexity ?? '',
+    chatMessages: Array.isArray(tab.chatMessages) ? tab.chatMessages : [],
+    chatSummary: typeof tab.chatSummary === 'string' ? tab.chatSummary : '',
     testCases: (tab.testCases || []).map(tc => ({
       ...tc,
       id: tc.id || crypto.randomUUID(),
@@ -163,6 +167,40 @@ export function useTabs() {
   const updateTabNotes = notes => updateActiveTab({ notes });
   const updateTabLanguage = language => updateActiveTab({ language });
 
+  const appendChatMessage = (tabId, message) => {
+    setTabs(prev =>
+      prev.map(t =>
+        t.id === tabId ? { ...t, chatMessages: [...(t.chatMessages || []), message] } : t
+      )
+    );
+  };
+
+  const updateChatMessage = (tabId, msgId, updates) => {
+    setTabs(prev =>
+      prev.map(t =>
+        t.id === tabId
+          ? {
+              ...t,
+              chatMessages: (t.chatMessages || []).map(m =>
+                m.id === msgId ? { ...m, ...updates } : m
+              ),
+            }
+          : t
+      )
+    );
+  };
+
+  const clearChatMessages = tabId => {
+    setTabs(prev =>
+      prev.map(t => (t.id === tabId ? { ...t, chatMessages: [], chatSummary: '' } : t))
+    );
+  };
+
+  const setChatSummary = (tabId, summary) => {
+    if (typeof summary !== 'string') return;
+    setTabs(prev => prev.map(t => (t.id === tabId ? { ...t, chatSummary: summary } : t)));
+  };
+
   const addTestCase = () => {
     const newTestCase = {
       id: crypto.randomUUID(),
@@ -238,5 +276,9 @@ export function useTabs() {
     removeTestCase,
     updateTestCase,
     resetOutputs,
+    appendChatMessage,
+    updateChatMessage,
+    clearChatMessages,
+    setChatSummary,
   };
 }

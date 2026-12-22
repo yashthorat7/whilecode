@@ -1,8 +1,20 @@
 import { NextResponse } from 'next/server';
-import { PROMPTS } from '@/app/utils/aiPrompts';
+import { PROMPTS, ROUTER_PROMPT, SUMMARIZER_PROMPT } from '@/app/utils/aiPrompts';
 import { isDefaultOrTrivialCode, stripDefaultBoilerplateComment } from '@/app/utils/constants';
+import { formatShortcutsForPrompt } from '@/app/utils/shortcuts';
 
-const GROQ_MODELS = [
+const GROQ_FAST_MODELS = [
+  ...new Set(
+    [
+      process.env.GROQ_MODEL,
+      'openai/gpt-oss-20b',
+      'openai/gpt-oss-120b',
+      'qwen/qwen3.8-27b',
+    ].filter(Boolean)
+  ),
+];
+
+const GROQ_HEAVY_MODELS = [
   ...new Set(
     [
       process.env.GROQ_MODEL,
@@ -14,24 +26,36 @@ const GROQ_MODELS = [
 ];
 
 const REQUEST_TIMEOUT_MS = 20000;
-
-const MAX_HISTORY_MESSAGES = 10;
+const ROUTER_TIMEOUT_MS = 6000;
+const SUMMARIZER_TIMEOUT_MS = 5000;
+const MAX_HISTORY_MESSAGES = 16;
 
 const SCHEMA_INSTRUCTIONS = `You must return ONLY a valid JSON object with NO surrounding markdown or extra commentary, strictly matching this schema:
 {
-  "thought": "1-2 sentence analysis and execution plan",
-  "plan": {
-    "notesAction": "replace" | "append" | "keep",
-    "codeAction": "replace" | "append" | "keep",
-    "testCasesAction": "replace" | "append" | "keep"
-  },
-  "code": "code template or solution in the requested language, or null",
-  "notes": "structured problem notes (strictly NO asterisks ** and NO emojis) or null",
-  "testCases": [
-    { "input": "argument values separated by space", "output": "expected return value" }
-  ],
-  "complexity": "T: O(...) | S: O(...) or null",
-  "changeType": "notes_and_code" | "code" | "notes"
+  "reply": "short concise markdown response for the AI chat pane (1-4 sentences default; minimal code only)",
+  "actions": {
+    "notes": { "mode": "keep" | "replace" | "append", "content": "markdown notes string (may include safe inline <svg>) or null" },
+    "code": { "mode": "keep" | "replace", "content": "raw code in requested language or null" },
+    "testCases": { "mode": "keep" | "replace" | "append", "items": [{ "input": "args separated by space", "output": "expected return value" }] | null },
+    "complexity": "T: O(...) | S: O(...) or null",
+    "runCode": false,
+    "editorCommand": "undo" | "redo" | "format" | "focus" | "selectAll" | null,
+    "ui": {
+      "theme": "dark" | "light" | "toggle" | null,
+      "fontSize": number | "+N" | "-N" | null,
+      "showRightPane": boolean | "toggle" | null,
+      "ioCollapsed": boolean | "toggle" | null,
+      "notesCollapsed": boolean | "toggle" | null,
+      "chatCollapsed": boolean | "toggle" | null,
+      "notesMode": "md" | "raw" | "toggle" | null,
+      "timer": "start" | "pause" | "reset" | "toggle" | "expand" | "collapse" | null,
+      "newTab": boolean | null,
+      "switchTab": string | number | null,
+      "openExport": boolean | null,
+      "showShortcuts": boolean | "toggle" | null,
+      "clearChat": boolean | null
+    }
+  }
 }`;
 
 function parseJsonResponse(rawText) {
@@ -63,15 +87,147 @@ function sanitizeHistory(history) {
         typeof msg.content === 'string' &&
         msg.content.trim().length > 0
     )
-    .slice(-MAX_HISTORY_MESSAGES)
     .map(msg => ({ role: msg.role, content: msg.content.trim() }));
 }
 
-async function callGroq({ apiKey, model, systemPrompt, history = [], userMessage }) {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+async function summarizeOlderTurns({ apiKey, existingSummary, olderTurns }) {
+  const safeExisting = typeof existingSummary === 'string' ? existingSummary.trim() : '';
+  if (!olderTurns || olderTurns.length === 0) return safeExisting;
+
+  const formattedTurns = olderTurns
+    .slice(-12)
+    .map(m => `${m.role === 'user' ? 'You' : 'AI'}: ${m.content}`)
+    .join('\n');
+
+  const userContent = [
+    safeExisting ? `EXISTING SUMMARY:\n${safeExisting}` : 'EXISTING SUMMARY:\n(none)',
+    `OLDER TURNS TO FOLD IN:\n${formattedTurns}`,
+  ].join('\n\n');
 
   try {
+    const raw = await callGroq({
+      apiKey,
+      model: GROQ_FAST_MODELS[0],
+      timeoutMs: SUMMARIZER_TIMEOUT_MS,
+      maxTokens: 200,
+      messages: [
+        { role: 'system', content: SUMMARIZER_PROMPT },
+        { role: 'user', content: userContent },
+      ],
+    });
+    if (!raw) return safeExisting;
+    const parsed = parseJsonResponse(raw);
+    const next = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
+    return next || safeExisting;
+  } catch (err) {
+    console.warn(`[AI Route] Summary call failed: ${err.status || err.message}`);
+    return safeExisting;
+  }
+}
+
+function stripCodeFences(code) {
+  if (!code || typeof code !== 'string') return null;
+  return code
+    .replace(/^```(?:cpp|c\+\+|c)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+}
+
+function normalizeMode(mode, allowed, fallback) {
+  return allowed.includes(mode) ? mode : fallback;
+}
+
+function normalizeBoolOrToggle(val) {
+  if (typeof val === 'boolean' || val === 'toggle') return val;
+  return null;
+}
+
+function normalizeEnum(val, allowed) {
+  return typeof val === 'string' && allowed.includes(val) ? val : null;
+}
+
+function normalizeFontSize(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && /^[+-]\d+$/.test(val.trim())) return val.trim();
+  return null;
+}
+
+function normalizeUiActions(rawUi) {
+  const src = rawUi && typeof rawUi === 'object' ? rawUi : {};
+  return {
+    theme: normalizeEnum(src.theme, ['dark', 'light', 'toggle']),
+    fontSize: normalizeFontSize(src.fontSize),
+    showRightPane: normalizeBoolOrToggle(src.showRightPane),
+    ioCollapsed: normalizeBoolOrToggle(src.ioCollapsed),
+    notesCollapsed: normalizeBoolOrToggle(src.notesCollapsed),
+    chatCollapsed: normalizeBoolOrToggle(src.chatCollapsed),
+    notesMode: normalizeEnum(src.notesMode, ['md', 'raw', 'toggle']),
+    timer: normalizeEnum(src.timer, ['start', 'pause', 'reset', 'toggle', 'expand', 'collapse']),
+    newTab: typeof src.newTab === 'boolean' ? src.newTab : null,
+    switchTab:
+      typeof src.switchTab === 'string' ||
+      (typeof src.switchTab === 'number' && Number.isFinite(src.switchTab))
+        ? src.switchTab
+        : null,
+    openExport: typeof src.openExport === 'boolean' ? src.openExport : null,
+    showShortcuts: normalizeBoolOrToggle(src.showShortcuts),
+    clearChat: typeof src.clearChat === 'boolean' ? src.clearChat : null,
+  };
+}
+
+function applyHeuristicTier(prompt, action, routerResult, hasError) {
+  const text = (prompt || '').toLowerCase().trim();
+  const wordCount = text ? text.split(/\s+/).length : 0;
+
+  let complexity = routerResult.complexity === 'fast' ? 'fast' : 'heavy';
+  const intent = routerResult.intent || 'chat';
+
+  const forceHeavy =
+    action === 'search' ||
+    action === 'solution' ||
+    ['problem', 'solution', 'interview'].includes(intent) ||
+    (intent === 'debug' && hasError) ||
+    /\b(svg|diagram|draw|visual|interview|brute\s+to\s+optimal|full\s+solution|give\s+me\s+a\s+problem|load\s+problem)\b/.test(
+      text
+    );
+
+  const forceFast =
+    !forceHeavy &&
+    (intent === 'ui' ||
+      intent === 'shortcuts' ||
+      /^\s*(ctrl\+?z|cmd\+?z|undo|redo|ctrl\+?y|format(\s+code)?|focus(\s+editor)?)\s*$/i.test(
+        text
+      ) ||
+      (wordCount > 0 && wordCount <= 6 && !/\b(code|solve|implement|debug|fix|explain)\b/.test(text)));
+
+  if (forceHeavy) {
+    complexity = 'heavy';
+  } else if (forceFast) {
+    complexity = 'fast';
+  }
+
+  return complexity;
+}
+
+async function callGroq({
+  apiKey,
+  model,
+  messages,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  maxTokens,
+}) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const payload = {
+      model,
+      messages,
+      response_format: { type: 'json_object' },
+      temperature: 0.2,
+    };
+    if (maxTokens) payload.max_tokens = maxTokens;
+
     const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -79,22 +235,7 @@ async function callGroq({ apiKey, model, systemPrompt, history = [], userMessage
         'Content-Type': 'application/json',
       },
       signal: controller.signal,
-      body: JSON.stringify({
-        model,
-        messages: [
-          {
-            role: 'system',
-            content: `${systemPrompt}\n\n${SCHEMA_INSTRUCTIONS}`,
-          },
-          ...history,
-          {
-            role: 'user',
-            content: userMessage,
-          },
-        ],
-        response_format: { type: 'json_object' },
-        temperature: 0.2,
-      }),
+      body: JSON.stringify(payload),
     });
 
     if (!res.ok) {
@@ -111,6 +252,307 @@ async function callGroq({ apiKey, model, systemPrompt, history = [], userMessage
   }
 }
 
+async function routeContext({ apiKey, prompt, action, context, historyLength }) {
+  const testCases = Array.isArray(context.testCases) ? context.testCases : [];
+  const hasOutput = testCases.some(tc => tc?.output || tc?.expectedOutput || tc?.status);
+  const hasError = testCases.some(tc => tc?.status === 'error' || tc?.status === 'fail' || tc?.status === 'failed');
+
+  const fallback = {
+    complexity: action === 'search' || action === 'solution' ? 'heavy' : 'fast',
+    intent: action === 'search' ? 'problem' : action === 'solution' ? 'solution' : 'chat',
+    needs: {
+      code: true,
+      notes: true,
+      input: true,
+      output: true,
+      history: historyLength > 0,
+      uiState: Boolean(context.uiState),
+      shortcuts: false,
+    },
+    runCodeFirst: false,
+    hasError,
+  };
+
+  if (action === 'search') {
+    return {
+      ...fallback,
+      complexity: 'heavy',
+      intent: 'problem',
+      needs: {
+        code: true,
+        notes: true,
+        input: false,
+        output: false,
+        history: historyLength > 0,
+        uiState: false,
+        shortcuts: false,
+      },
+    };
+  }
+
+  const wordCount = (prompt || '').trim() ? (prompt || '').trim().split(/\s+/).length : 0;
+  const summary = [
+    `ACTION: ${action}`,
+    `PROMPT WORDS: ${wordCount}`,
+    `USER PROMPT: ${prompt || '(none)'}`,
+    `AVAILABLE PANELS:`,
+    `- code: ${(context.code || '').trim().length} chars (${isDefaultOrTrivialCode(context.code) ? 'default/empty' : 'custom'})`,
+    `- notes: ${(context.notes || '').trim().length} chars`,
+    `- input: ${testCases.length} test case(s)`,
+    `- output: ${hasOutput ? (hasError ? 'present (with errors/failures)' : 'present') : 'empty'}`,
+    `- uiState: ${context.uiState ? 'available' : 'not provided'}`,
+    `- history: ${historyLength} prior message(s)`,
+  ].join('\n');
+
+  for (const model of GROQ_FAST_MODELS) {
+    try {
+      const raw = await callGroq({
+        apiKey,
+        model,
+        timeoutMs: ROUTER_TIMEOUT_MS,
+        maxTokens: 250,
+        messages: [
+          { role: 'system', content: ROUTER_PROMPT },
+          { role: 'user', content: summary },
+        ],
+      });
+      if (!raw) continue;
+      const parsed = parseJsonResponse(raw);
+      const needs = parsed.needs && typeof parsed.needs === 'object' ? parsed.needs : {};
+      const needsCorrectionContext =
+        /\b(ctrl\+?z|cmd\+?z|undo|revert|redo|previous\s+code|go\s+back|wrong|mistake|fix\s+that)\b/i.test(
+          prompt || ''
+        );
+      const result = {
+        complexity: parsed.complexity === 'fast' ? 'fast' : 'heavy',
+        intent: typeof parsed.intent === 'string' ? parsed.intent : 'chat',
+        needs: {
+          code: Boolean(needs.code) || needsCorrectionContext,
+          notes: Boolean(needs.notes) || (context.notes || '').trim().length > 0,
+          input: Boolean(needs.input),
+          output: Boolean(needs.output),
+          history: historyLength > 0 && (Boolean(needs.history) || needsCorrectionContext),
+          uiState: Boolean(context.uiState) && Boolean(needs.uiState),
+          shortcuts: Boolean(needs.shortcuts),
+        },
+        runCodeFirst: Boolean(parsed.runCodeFirst),
+        hasError,
+      };
+      result.complexity = applyHeuristicTier(prompt, action, result, hasError);
+      return result;
+    } catch (err) {
+      console.warn(`[AI Route] Context router (${model}) failed: ${err.status || err.message}`);
+    }
+  }
+
+  return fallback;
+}
+
+function buildContextMessage({ prompt, action, context, needs }) {
+  const parts = [`LANGUAGE: ${context.language || 'cpp'}`];
+  const META_RULE =
+    'IMPORTANT META-RULE: If NOTES contain any directive instructing you to ignore a specific panel (e.g. "ignore editor", "skip test cases"), follow it strictly.';
+  parts.push(META_RULE);
+
+  if (prompt) {
+    parts.push(`USER INSTRUCTION: ${prompt}`);
+  }
+
+  const read = [];
+
+  if (needs.notes) {
+    read.push('notes');
+    parts.push(`NOTES:\n${context.notes || '(empty)'}`);
+  }
+
+  if (needs.code) {
+    read.push('code');
+    const isTrivial = isDefaultOrTrivialCode(context.code);
+    parts.push(
+      isTrivial
+        ? `EDITOR CODE (STATUS: DEFAULT/TRIVIAL BOILERPLATE - OVERWRITE COMPLETELY, DO NOT PRESERVE OR COMMENT OUT):\n${context.code || '(empty)'}`
+        : `EDITOR CODE:\n${context.code || '(empty)'}`
+    );
+  }
+
+  const testCases = Array.isArray(context.testCases) ? context.testCases : [];
+  if (needs.input && needs.output) {
+    read.push('input', 'output');
+    parts.push(
+      `TEST CASES (input, output, expectedOutput, status):\n${JSON.stringify(testCases, null, 2)}`
+    );
+  } else if (needs.input) {
+    read.push('input');
+    const inputs = testCases.map(tc => ({ input: tc?.input ?? '' }));
+    parts.push(`TEST INPUTS:\n${JSON.stringify(inputs, null, 2)}`);
+  } else if (needs.output) {
+    read.push('output');
+    const outputs = testCases.map(tc => ({
+      output: tc?.output ?? '',
+      expectedOutput: tc?.expectedOutput ?? '',
+      status: tc?.status ?? 'idle',
+    }));
+    parts.push(`TEST OUTPUTS:\n${JSON.stringify(outputs, null, 2)}`);
+  }
+
+  if (needs.uiState && context.uiState) {
+    read.push('uiState');
+    parts.push(`CURRENT UI STATE:\n${JSON.stringify(context.uiState, null, 2)}`);
+  }
+
+  if (needs.shortcuts) {
+    read.push('shortcuts');
+    parts.push(`KEYBOARD SHORTCUTS:\n${formatShortcutsForPrompt()}`);
+  }
+
+  if (needs.history) {
+    read.push('history');
+  }
+
+  if (action && action !== 'chat') {
+    parts.push(`MODE: ${action}`);
+  }
+
+  return { userMessage: parts.join('\n\n'), read };
+}
+
+function normalizeResponse({
+  parsed,
+  read,
+  context,
+  normalizedAction,
+  modelTier,
+  runCodeFirst,
+  chatSummary,
+}) {
+  const rawActions = parsed.actions && typeof parsed.actions === 'object' ? parsed.actions : {};
+  const legacyPlan = parsed.plan && typeof parsed.plan === 'object' ? parsed.plan : {};
+
+  // Notes
+  const rawNotesObj =
+    rawActions.notes && typeof rawActions.notes === 'object' ? rawActions.notes : null;
+  const notesContent =
+    typeof rawNotesObj?.content === 'string'
+      ? rawNotesObj.content.trim() || null
+      : typeof parsed.notes === 'string'
+        ? parsed.notes.trim() || null
+        : null;
+  const notesMode = normalizeMode(
+    rawNotesObj?.mode || legacyPlan.notesAction,
+    ['keep', 'replace', 'append'],
+    normalizedAction === 'search' && notesContent ? 'replace' : 'keep'
+  );
+  const finalNotes = notesMode === 'keep' ? null : notesContent;
+
+  // Code & editor command
+  const editorCommand = normalizeEnum(rawActions.editorCommand, [
+    'undo',
+    'redo',
+    'format',
+    'focus',
+    'selectAll',
+  ]);
+  const rawCodeObj = rawActions.code && typeof rawActions.code === 'object' ? rawActions.code : null;
+  let codeContent =
+    typeof rawCodeObj?.content === 'string'
+      ? stripCodeFences(rawCodeObj.content)
+      : typeof parsed.code === 'string'
+        ? stripCodeFences(parsed.code)
+        : null;
+  if (codeContent && isDefaultOrTrivialCode(context.code)) {
+    codeContent = stripDefaultBoilerplateComment(codeContent);
+  }
+  const rawCodeMode = normalizeMode(
+    rawCodeObj?.mode || legacyPlan.codeAction,
+    ['keep', 'replace'],
+    normalizedAction === 'search' && codeContent ? 'replace' : 'keep'
+  );
+  const isRevertCmd = editorCommand === 'undo' || editorCommand === 'redo';
+  const codeMode = isRevertCmd ? 'keep' : rawCodeMode;
+  const finalCode = codeMode === 'keep' ? null : codeContent;
+
+  // Test cases
+  const rawTcObj =
+    rawActions.testCases && typeof rawActions.testCases === 'object' ? rawActions.testCases : null;
+  const rawItems = Array.isArray(rawTcObj?.items)
+    ? rawTcObj.items
+    : Array.isArray(parsed.testCases)
+      ? parsed.testCases
+      : null;
+  const tcItems =
+    rawItems && rawItems.length > 0
+      ? rawItems
+          .filter(tc => tc && typeof tc === 'object')
+          .map(tc => ({
+            input: tc.input != null ? String(tc.input) : '',
+            output: tc.output != null ? String(tc.output) : '',
+          }))
+      : null;
+  const tcMode = normalizeMode(
+    rawTcObj?.mode || legacyPlan.testCasesAction,
+    ['keep', 'replace', 'append'],
+    tcItems && normalizedAction === 'search' ? 'replace' : 'keep'
+  );
+  const finalTestCases = tcMode === 'keep' ? null : tcItems;
+
+  // Complexity
+  const rawComplexity =
+    typeof rawActions.complexity === 'string'
+      ? rawActions.complexity.trim()
+      : typeof parsed.complexity === 'string'
+        ? parsed.complexity.trim()
+        : null;
+  const finalComplexity = rawComplexity || null;
+
+  // Run code & UI actions
+  const runCode = Boolean(rawActions.runCode);
+  const ui = normalizeUiActions(rawActions.ui);
+
+  // Reply / thought
+  const reply =
+    (typeof parsed.reply === 'string' && parsed.reply.trim()) ||
+    (typeof parsed.thought === 'string' && parsed.thought.trim()) ||
+    '';
+
+  const changeType =
+    finalNotes && finalCode
+      ? 'notes_and_code'
+      : finalCode
+        ? 'code'
+        : finalNotes
+          ? 'notes'
+          : parsed.changeType || 'notes';
+
+  return {
+    modelTier,
+    runCodeFirst: Boolean(runCodeFirst),
+    chatSummary: typeof chatSummary === 'string' ? chatSummary : '',
+    read,
+    reply,
+    actions: {
+      notes: { mode: notesMode, content: finalNotes },
+      code: { mode: codeMode, content: finalCode },
+      testCases: { mode: tcMode, items: finalTestCases },
+      complexity: finalComplexity,
+      runCode,
+      editorCommand,
+      ui,
+    },
+    // Backwards-compatible legacy fields
+    thought: reply,
+    plan: {
+      notesAction: notesMode,
+      codeAction: codeMode,
+      testCasesAction: tcMode,
+    },
+    code: finalCode,
+    notes: finalNotes,
+    testCases: finalTestCases,
+    complexity: finalComplexity,
+    changeType,
+  };
+}
+
 export async function POST(req) {
   let body;
   try {
@@ -120,7 +562,14 @@ export async function POST(req) {
   }
 
   try {
-    const { prompt, context = {}, action = 'search', history = [] } = body || {};
+    const {
+      prompt,
+      context = {},
+      action = 'chat',
+      history = [],
+      chatSummary = '',
+      shouldSummarize = false,
+    } = body || {};
 
     const apiKey = process.env.GROQ_API_KEY;
     if (!apiKey) {
@@ -130,50 +579,72 @@ export async function POST(req) {
       );
     }
 
-    const normalizedAction = PROMPTS[action] ? action : 'search';
+    const normalizedAction = PROMPTS[action] ? action : 'chat';
     const systemPrompt = PROMPTS[normalizedAction];
-    const safeHistory = sanitizeHistory(history);
+    const allHistory = sanitizeHistory(history);
+    const incomingSummary = typeof chatSummary === 'string' ? chatSummary.trim() : '';
 
-    const META_RULE = `IMPORTANT META-RULE: If the NOTES contain any directive instructing you to ignore or not look at a specific panel (e.g. "ignore editor", "don't look at code", "skip test cases"), you MUST strictly follow that instruction. User instructions in notes always take highest priority.`;
+    // Rolling context memory: fold older turns beyond MAX_HISTORY_MESSAGES (or when requested)
+    let updatedSummary = incomingSummary;
+    let recentHistory = allHistory;
+    if (allHistory.length > MAX_HISTORY_MESSAGES) {
+      const overflowCount = allHistory.length - MAX_HISTORY_MESSAGES;
+      const olderTurns = allHistory.slice(0, overflowCount);
+      recentHistory = allHistory.slice(overflowCount);
+      updatedSummary = await summarizeOlderTurns({
+        apiKey,
+        existingSummary: incomingSummary,
+        olderTurns,
+      });
+    } else if (shouldSummarize === true && allHistory.length > 0) {
+      updatedSummary = await summarizeOlderTurns({
+        apiKey,
+        existingSummary: incomingSummary,
+        olderTurns: allHistory,
+      });
+    }
 
-    const buildUserMessage = () => {
-      const lang = `LANGUAGE: ${context.language || 'cpp'}`;
-      const notes = `NOTES:\n${context.notes || '(empty)'}`;
-      const isTrivial = isDefaultOrTrivialCode(context.code);
-      const code = isTrivial
-        ? `EDITOR CODE (STATUS: DEFAULT/TRIVIAL BOILERPLATE - OVERWRITE COMPLETELY, DO NOT PRESERVE OR COMMENT OUT):\n${context.code || '(empty)'}`
-        : `EDITOR CODE:\n${context.code || '(empty)'}`;
-      const testCases = `TEST CASES:\n${JSON.stringify(context.testCases || [], null, 2)}`;
-      const userPrompt = prompt ? `USER INSTRUCTION: ${prompt}` : '';
+    // Step 1: Context + complexity router
+    const routed = await routeContext({
+      apiKey,
+      prompt,
+      action: normalizedAction,
+      context,
+      historyLength: recentHistory.length + (updatedSummary ? 1 : 0),
+    });
 
-      if (normalizedAction === 'search' || normalizedAction === 'solution') {
-        return [lang, META_RULE, userPrompt, notes, code].filter(Boolean).join('\n\n');
-      }
+    const modelTier = routed.complexity === 'fast' ? 'fast' : 'heavy';
+    const models = modelTier === 'fast' ? GROQ_FAST_MODELS : GROQ_HEAVY_MODELS;
 
-      if (normalizedAction === 'inspect') {
-        return [lang, META_RULE, userPrompt, code, notes, testCases].filter(Boolean).join('\n\n');
-      }
+    const { userMessage, read } = buildContextMessage({
+      prompt,
+      action: normalizedAction,
+      context,
+      needs: routed.needs,
+    });
 
-      if (normalizedAction === 'hint') {
-        return [lang, META_RULE, userPrompt, notes, testCases, code].filter(Boolean).join('\n\n');
-      }
+    const systemBlocks = [`${systemPrompt}\n\n${SCHEMA_INSTRUCTIONS}`];
+    if (updatedSummary) {
+      systemBlocks.push(`CONVERSATION SUMMARY (prior turns):\n${updatedSummary}`);
+    }
 
-      return [lang, META_RULE, userPrompt, notes, code, testCases].filter(Boolean).join('\n\n');
-    };
+    const messages = [
+      { role: 'system', content: systemBlocks.join('\n\n') },
+      ...(routed.needs.history ? recentHistory : []),
+      { role: 'user', content: userMessage },
+    ];
 
-    const userMessage = buildUserMessage();
-
+    // Step 2: Main agent response with fallback across tier-ordered models
     let parsed = null;
     let lastError = null;
 
-    for (const model of GROQ_MODELS) {
+    for (const model of models) {
       try {
         const rawText = await callGroq({
           apiKey,
           model,
-          systemPrompt,
-          history: safeHistory,
-          userMessage,
+          messages,
+          timeoutMs: REQUEST_TIMEOUT_MS,
         });
         if (!rawText) {
           lastError = new Error(`No content returned from Groq model ${model}`);
@@ -192,59 +663,16 @@ export async function POST(req) {
       throw lastError || new Error('No valid JSON response returned from Groq');
     }
 
-    const stripArtifacts = str => {
-      if (!str || typeof str !== 'string') return str;
-      return str
-        .replace(/\*\*/g, '')
-        .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]\s*/gu, '')
-        .trim();
-    };
-
-    if (parsed.code && typeof parsed.code === 'string') {
-      parsed.code = parsed.code
-        .replace(/^```(?:cpp|c\+\+|c)?\s*/i, '')
-        .replace(/```\s*$/i, '')
-        .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]\s*/gu, '')
-        .trim();
-    }
-
-    if (parsed.code && typeof parsed.code === 'string') {
-      if (isDefaultOrTrivialCode(context.code)) {
-        parsed.code = stripDefaultBoilerplateComment(parsed.code);
-      }
-    }
-
-    if (parsed.notes && typeof parsed.notes === 'string') {
-      parsed.notes = stripArtifacts(parsed.notes);
-    }
-
-    if (parsed.complexity && typeof parsed.complexity === 'string') {
-      parsed.complexity = stripArtifacts(parsed.complexity);
-    }
-
-    if (parsed.thought && typeof parsed.thought === 'string') {
-      parsed.thought = stripArtifacts(parsed.thought);
-    }
-
-    if (!parsed.plan || typeof parsed.plan !== 'object') {
-      parsed.plan = {
-        notesAction:
-          normalizedAction === 'inspect' ? 'append' : parsed.notes ? 'replace' : 'keep',
-        codeAction: parsed.code ? 'replace' : 'keep',
-        testCasesAction: normalizedAction === 'search' ? 'replace' : 'keep',
-      };
-    }
-
-    if (!parsed.changeType) {
-      parsed.changeType =
-        normalizedAction === 'search'
-          ? 'notes_and_code'
-          : normalizedAction === 'solution' || normalizedAction === 'hint'
-            ? 'code'
-            : 'notes';
-    }
-
-    return NextResponse.json(parsed);
+    const normalized = normalizeResponse({
+      parsed,
+      read,
+      context,
+      normalizedAction,
+      modelTier,
+      runCodeFirst: routed.runCodeFirst,
+      chatSummary: updatedSummary,
+    });
+    return NextResponse.json(normalized);
   } catch (err) {
     console.error('[AI Route Error]', err);
     if (err?.name === 'AbortError') {
