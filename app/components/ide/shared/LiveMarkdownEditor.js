@@ -516,10 +516,8 @@ export default function LiveMarkdownEditor({ value = '', onChange, fontSize = 14
   const blocks = useMemo(() => splitMarkdownBlocks(value), [value]);
 
   useEffect(() => {
-    if (mode === 'raw') {
-      setEditingIndex(null);
-    }
-  }, [mode]);
+    setEditingIndex(null);
+  }, [mode, value]);
 
   const hasTextSelection = () => {
     if (typeof window === 'undefined') return false;
@@ -573,7 +571,13 @@ export default function LiveMarkdownEditor({ value = '', onChange, fontSize = 14
               setEditingIndex(null);
             }}
             onKeyDown={e => {
+              const isFence = draft.trimStart().startsWith('```');
               if (e.key === 'Escape') {
+                e.preventDefault();
+                if (draft.trim()) onChange(draft);
+                setEditingIndex(null);
+              } else if (e.key === 'Enter' && (!e.shiftKey && !isFence || e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
                 if (draft.trim()) onChange(draft);
                 setEditingIndex(null);
               }
@@ -596,7 +600,7 @@ export default function LiveMarkdownEditor({ value = '', onChange, fontSize = 14
         {blocks.map((block, index) => {
           if (editingIndex === index) {
             return (
-              <div key={`${block.startLine}-${index}`}>
+              <div key={`${block.type}-${block.startLine}-${index}`}>
                 <AutoSizeTextarea
                   value={draft}
                   onChange={setDraft}
@@ -629,7 +633,7 @@ export default function LiveMarkdownEditor({ value = '', onChange, fontSize = 14
 
           return (
             <div
-              key={`${block.startLine}-${index}`}
+              key={`${block.type}-${block.startLine}-${index}`}
               onClick={() => {
                 if (hasTextSelection()) return;
                 setDraft(block.raw);
@@ -664,7 +668,15 @@ export default function LiveMarkdownEditor({ value = '', onChange, fontSize = 14
               setEditingIndex(null);
             }}
             onKeyDown={e => {
+              const isFence = draft.trimStart().startsWith('```');
               if (e.key === 'Escape') {
+                e.preventDefault();
+                if (draft.trim()) {
+                  onChange(`${(value || '').replace(/\s*$/, '')}\n\n${draft}`);
+                }
+                setEditingIndex(null);
+              } else if (e.key === 'Enter' && (!e.shiftKey && !isFence || e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
                 if (draft.trim()) {
                   onChange(`${(value || '').replace(/\s*$/, '')}\n\n${draft}`);
                 }

@@ -134,7 +134,7 @@ export default function CodeEditor({
 
   const options = useMemo(
     () => ({
-      fontSize,
+      fontSize: fontSize + 1,
       fontFamily: "'Fira Code', monospace",
       fontLigatures: false,
       minimap: { enabled: false },

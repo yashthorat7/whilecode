@@ -171,10 +171,16 @@
     @apply z-0;
   }
   .tab-close {
-    @apply absolute top-1/2 right-1 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-zinc-500 opacity-0 transition-colors duration-150 hover:text-zinc-200;
+    @apply absolute top-1/2 right-1 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md bg-[#1b1b1e] text-zinc-500 opacity-0 transition-colors duration-150 hover:text-zinc-200;
+  }
+  .tab-active .tab-close {
+    @apply bg-[#202023];
   }
   [data-theme='light'] .tab-close {
-    @apply text-zinc-400 hover:text-zinc-950;
+    @apply bg-[#f9f9fa] text-zinc-400 hover:text-zinc-950;
+  }
+  [data-theme='light'] .tab-active .tab-close {
+    @apply bg-white;
   }
   .tab:hover .tab-close {
     @apply opacity-100;

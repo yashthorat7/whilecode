@@ -35,6 +35,7 @@ export default function Page() {
   const [showRightPane, setShowRightPane] = useState(true);
   const [leftWidth, setLeftWidth] = useState(DEFAULT_LEFT_WIDTH);
   const [ioHeightPct, setIoHeightPct] = useState(DEFAULT_IO_HEIGHT_PCT);
+  const [inputWidthPct, setInputWidthPct] = useState(50);
   const [ioCollapsed, setIoCollapsed] = useState(false);
   const [notesCollapsed, setNotesCollapsed] = useState(false);
   const [chatCollapsed, setChatCollapsed] = useState(false);
@@ -48,6 +49,7 @@ export default function Page() {
 
   const mainRowRef = useRef(null);
   const leftPaneRef = useRef(null);
+  const ioRowRef = useRef(null);
   const toolbarRef = useRef(null);
   const aiSplitTopRef = useRef(null);
   const lastLeftWidthRef = useRef(DEFAULT_LEFT_WIDTH);
@@ -256,6 +258,20 @@ export default function Page() {
     const nextPct = Math.min(Math.max((targetIoPx / totalHeight) * 100, 10), 90);
     setIoHeightPct(nextPct);
     lastIoPctRef.current = nextPct;
+  };
+
+  const handleInputOutputResize = (_deltaX, clientX) => {
+    if (!ioRowRef.current || typeof clientX !== 'number') return;
+    const rect = ioRowRef.current.getBoundingClientRect();
+    const totalWidth = rect.width;
+    if (totalWidth <= 0) return;
+
+    const minPx = window.innerWidth * 0.1;
+    const maxMinPct = 45;
+    const minPct = Math.min((minPx / totalWidth) * 100, maxMinPct);
+    const relX = clientX - rect.left;
+    const pct = (relX / totalWidth) * 100;
+    setInputWidthPct(Math.min(Math.max(pct, minPct), 100 - minPct));
   };
 
   const toggleIoCollapse = () => {
@@ -665,69 +681,85 @@ export default function Page() {
             />
 
             <div
+              ref={ioRowRef}
               style={
                 ioCollapsed
                   ? { height: IO_HEADER_PX, flex: `0 0 ${IO_HEADER_PX}px` }
                   : { height: `${ioHeightPct}%`, flex: `0 0 ${ioHeightPct}%` }
               }
-              className="grid min-h-0 grid-cols-2 gap-2"
+              className="flex min-h-0 flex-row"
             >
-              <Panel
-                className="min-h-0 flex-1"
-                header={
-                  <button
-                    type="button"
-                    onClick={toggleIoCollapse}
-                    className="uppercase outline-none"
-                  >
-                    INPUT
-                  </button>
-                }
-                actions={
-                  !ioCollapsed ? (
+              <div
+                style={{ flexBasis: `${inputWidthPct}%` }}
+                className="flex min-h-0 min-w-0 shrink-0 flex-col"
+              >
+                <Panel
+                  className="min-h-0 flex-1"
+                  header={
                     <button
                       type="button"
-                      className="icon-btn"
-                      onClick={addTestCase}
-                      title="Add test case"
+                      onClick={toggleIoCollapse}
+                      className="uppercase outline-none"
                     >
-                      <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      INPUT
                     </button>
-                  ) : null
-                }
-              >
-                {!ioCollapsed && (
-                  <InputList
-                    testCases={activeTab?.testCases || []}
-                    removeTestCase={removeTestCase}
-                    updateTestCase={updateTestCase}
-                    fontSize={fontSize}
-                  />
-                )}
-              </Panel>
+                  }
+                  actions={
+                    !ioCollapsed ? (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={addTestCase}
+                        title="Add test case"
+                      >
+                        <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      </button>
+                    ) : null
+                  }
+                >
+                  {!ioCollapsed && (
+                    <InputList
+                      testCases={activeTab?.testCases || []}
+                      removeTestCase={removeTestCase}
+                      updateTestCase={updateTestCase}
+                      fontSize={fontSize}
+                    />
+                  )}
+                </Panel>
+              </div>
 
-              <Panel
-                className="min-h-0 flex-1"
-                header={
-                  <button
-                    type="button"
-                    onClick={handleResetOutput}
-                    className="uppercase outline-none"
-                    title="Reset"
-                  >
-                    OUTPUT
-                  </button>
-                }
-                actions={<span className="header-badge">{activeTab?.complexity || '-- --'}</span>}
-              >
-                {!ioCollapsed && (
-                  <OutputList
-                    testCases={activeTab?.testCases || []}
-                    globalError={globalError}
-                    fontSize={fontSize}
-                  />
-                )}
-              </Panel>
+              <ResizeHandle
+                orientation="vertical"
+                onResize={handleInputOutputResize}
+                onDragStart={() => setIsDraggingSplit(true)}
+                onDragEnd={() => setIsDraggingSplit(false)}
+                onDoubleClick={() => setInputWidthPct(50)}
+              />
+
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <Panel
+                  className="min-h-0 flex-1"
+                  header={
+                    <button
+                      type="button"
+                      onClick={handleResetOutput}
+                      className="uppercase outline-none"
+                      title="Reset"
+                    >
+                      OUTPUT
+                    </button>
+                  }
+                  actions={<span className="header-badge">{activeTab?.complexity || '-- --'}</span>}
+                >
+                  {!ioCollapsed && (
+                    <OutputList
+                      testCases={activeTab?.testCases || []}
+                      globalError={globalError}
+                      fontSize={fontSize}
+                    />
+                  )}
+                </Panel>
+              </div>
             </div>
           </div>
 
