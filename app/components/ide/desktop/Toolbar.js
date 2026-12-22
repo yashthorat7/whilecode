@@ -16,7 +16,6 @@ export default function Toolbar({
 }) {
   return (
     <div className="mb-2 flex h-7 shrink-0 items-center justify-end gap-2">
-      {/* Desktop-only persistent expanding Timer capsule */}
       {timer && (
         <div className="hidden md:flex">
           <div

@@ -40,9 +40,7 @@ export default function ResizeHandle({
           if (targetRef.current.hasPointerCapture(activePointerId.current)) {
             targetRef.current.releasePointerCapture(activePointerId.current);
           }
-        } catch {
-          // ignore if capture already released
-        }
+        } catch {}
       }
       activePointerId.current = null;
       setIsDragging(false);
@@ -85,9 +83,7 @@ export default function ResizeHandle({
     activePointerId.current = e.pointerId;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // ignore
-    }
+    } catch {}
     setIsDragging(true);
     document.body.style.cursor = orientation === 'vertical' ? 'ew-resize' : 'ns-resize';
     document.body.style.userSelect = 'none';

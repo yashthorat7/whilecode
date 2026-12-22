@@ -131,7 +131,6 @@ function splitMarkdownBlocks(markdown) {
       continue;
     }
 
-    // Fenced code / svg / html block
     if (/^```/.test(line.trim())) {
       const start = i;
       const fenceLang = line.trim().replace(/^```/, '').trim().toLowerCase();
@@ -151,7 +150,6 @@ function splitMarkdownBlocks(markdown) {
       continue;
     }
 
-    // Raw inline <svg>...</svg> or safe HTML block
     if (looksLikeMarkupBlock(line)) {
       const start = i;
       const tagMatch = line.trim().match(/^<([a-zA-Z][a-zA-Z0-9]*)\b/);
@@ -511,13 +509,34 @@ function AutoSizeTextarea({ value, onChange, onBlur, onKeyDown, fontSize, placeh
 
 export default function LiveMarkdownEditor({ value = '', onChange, fontSize = 14, mode = 'md' }) {
   const [editingIndex, setEditingIndex] = useState(null);
+  const [insertAfterIndex, setInsertAfterIndex] = useState(null);
+  const [appendSeq, setAppendSeq] = useState(0);
   const [draft, setDraft] = useState('');
+
+  const lastInternalValueRef = useRef(value);
+  const skipNextBlurRef = useRef(false);
 
   const blocks = useMemo(() => splitMarkdownBlocks(value), [value]);
 
+  const emitChange = nextValue => {
+    lastInternalValueRef.current = nextValue;
+    onChange(nextValue);
+  };
+
   useEffect(() => {
     setEditingIndex(null);
-  }, [mode, value]);
+    setInsertAfterIndex(null);
+    setDraft('');
+  }, [mode]);
+
+  useEffect(() => {
+    if (value !== lastInternalValueRef.current) {
+      lastInternalValueRef.current = value;
+      setEditingIndex(null);
+      setInsertAfterIndex(null);
+      setDraft('');
+    }
+  }, [value]);
 
   const hasTextSelection = () => {
     if (typeof window === 'undefined') return false;
@@ -525,7 +544,7 @@ export default function LiveMarkdownEditor({ value = '', onChange, fontSize = 14
     return !!sel && sel.toString().length > 0;
   };
 
-  const commitBlock = index => {
+  const commitBlock = (index, openNext = false) => {
     if (index === null || index < 0 || index >= blocks.length) {
       setEditingIndex(null);
       return;
@@ -534,8 +553,65 @@ export default function LiveMarkdownEditor({ value = '', onChange, fontSize = 14
     const target = blocks[index];
     const replacementLines = draft.replace(/\r\n/g, '\n').split('\n');
     lines.splice(target.startLine, target.endLine - target.startLine + 1, ...replacementLines);
-    onChange(lines.join('\n'));
-    setEditingIndex(null);
+    const nextValue = lines.join('\n');
+    emitChange(nextValue);
+
+    if (openNext) {
+      skipNextBlurRef.current = true;
+      setDraft('');
+      if (index === blocks.length - 1) {
+        setInsertAfterIndex(null);
+        setEditingIndex(-2);
+        setAppendSeq(s => s + 1);
+      } else {
+        setEditingIndex(null);
+        const nextBlockCount = splitMarkdownBlocks(nextValue).length;
+        const delta = Math.max(0, nextBlockCount - blocks.length);
+        setInsertAfterIndex(index + delta);
+      }
+    } else {
+      setEditingIndex(null);
+    }
+  };
+
+  const commitInsertAfter = (afterIdx, openNext = false) => {
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      setInsertAfterIndex(null);
+      setDraft('');
+      return;
+    }
+    const target = blocks[afterIdx];
+    if (!target) {
+      setInsertAfterIndex(null);
+      setDraft('');
+      return;
+    }
+    const lines = (value || '').replace(/\r\n/g, '\n').split('\n');
+    const insertLines = ['', ...draft.replace(/\r\n/g, '\n').split('\n'), ''];
+    lines.splice(target.endLine + 1, 0, ...insertLines);
+    const nextValue = lines.join('\n').replace(/\n{3,}/g, '\n\n');
+    emitChange(nextValue);
+
+    if (openNext) {
+      skipNextBlurRef.current = true;
+      setDraft('');
+      const nextBlockCount = splitMarkdownBlocks(nextValue).length;
+      const delta = Math.max(1, nextBlockCount - blocks.length);
+      setInsertAfterIndex(afterIdx + delta);
+      setAppendSeq(s => s + 1);
+    } else {
+      setInsertAfterIndex(null);
+      setDraft('');
+    }
+  };
+
+  const handleSafeBlur = fn => {
+    if (skipNextBlurRef.current) {
+      skipNextBlurRef.current = false;
+      return;
+    }
+    fn();
   };
 
   if (mode === 'raw') {
@@ -545,7 +621,7 @@ export default function LiveMarkdownEditor({ value = '', onChange, fontSize = 14
         className="notes-textarea"
         placeholder="Notes..."
         value={value || ''}
-        onChange={e => onChange(e.target.value)}
+        onChange={e => emitChange(e.target.value)}
         spellCheck={false}
       />
     );
@@ -566,20 +642,36 @@ export default function LiveMarkdownEditor({ value = '', onChange, fontSize = 14
           <AutoSizeTextarea
             value={draft}
             onChange={setDraft}
-            onBlur={() => {
-              if (draft.trim()) onChange(draft);
-              setEditingIndex(null);
-            }}
+            onBlur={() =>
+              handleSafeBlur(() => {
+                if (draft.trim()) emitChange(draft);
+                setEditingIndex(null);
+              })
+            }
             onKeyDown={e => {
               const isFence = draft.trimStart().startsWith('```');
               if (e.key === 'Escape') {
                 e.preventDefault();
-                if (draft.trim()) onChange(draft);
+                skipNextBlurRef.current = true;
+                if (draft.trim()) emitChange(draft);
                 setEditingIndex(null);
-              } else if (e.key === 'Enter' && (!e.shiftKey && !isFence || e.metaKey || e.ctrlKey)) {
+              } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
-                if (draft.trim()) onChange(draft);
+                skipNextBlurRef.current = true;
+                if (draft.trim()) emitChange(draft);
                 setEditingIndex(null);
+              } else if (e.key === 'Enter' && !e.shiftKey && !isFence) {
+                e.preventDefault();
+                skipNextBlurRef.current = true;
+                if (draft.trim()) {
+                  emitChange(draft);
+                  setDraft('');
+                  setInsertAfterIndex(null);
+                  setEditingIndex(-2);
+                  setAppendSeq(s => s + 1);
+                } else {
+                  setEditingIndex(null);
+                }
               }
             }}
             fontSize={fontSize}
@@ -597,90 +689,134 @@ export default function LiveMarkdownEditor({ value = '', onChange, fontSize = 14
   return (
     <div className="h-full w-full overflow-y-auto p-2 select-text">
       <div className="space-y-2">
-        {blocks.map((block, index) => {
-          if (editingIndex === index) {
-            return (
-              <div key={`${block.type}-${block.startLine}-${index}`}>
+        {blocks.map((block, index) => (
+          <div key={`${block.type}-${block.startLine}-${index}`}>
+            {editingIndex === index ? (
+              <AutoSizeTextarea
+                value={draft}
+                onChange={setDraft}
+                onBlur={() => handleSafeBlur(() => commitBlock(index, false))}
+                onKeyDown={e => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    skipNextBlurRef.current = true;
+                    commitBlock(index, false);
+                  } else if (
+                    e.key === 'Enter' &&
+                    !e.shiftKey &&
+                    block.type !== 'code' &&
+                    block.type !== 'markup-fence' &&
+                    block.type !== 'markup' &&
+                    block.type !== 'list' &&
+                    block.type !== 'table'
+                  ) {
+                    e.preventDefault();
+                    commitBlock(index, true);
+                  } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    skipNextBlurRef.current = true;
+                    commitBlock(index, false);
+                  }
+                }}
+                fontSize={fontSize}
+              />
+            ) : (
+              <div
+                onClick={() => {
+                  if (hasTextSelection()) return;
+                  setInsertAfterIndex(null);
+                  setDraft(block.raw);
+                  setEditingIndex(index);
+                }}
+                className="cursor-text"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {renderBlock(block, fontSize)}
+              </div>
+            )}
+
+            {insertAfterIndex === index && (
+              <div className="mt-2">
                 <AutoSizeTextarea
+                  key={`ins-${index}-${appendSeq}`}
                   value={draft}
                   onChange={setDraft}
-                  onBlur={() => commitBlock(index)}
+                  onBlur={() => handleSafeBlur(() => commitInsertAfter(index, false))}
                   onKeyDown={e => {
+                    const isFence = draft.trimStart().startsWith('```');
                     if (e.key === 'Escape') {
                       e.preventDefault();
-                      commitBlock(index);
-                    } else if (
-                      e.key === 'Enter' &&
-                      !e.shiftKey &&
-                      block.type !== 'code' &&
-                      block.type !== 'markup-fence' &&
-                      block.type !== 'markup' &&
-                      block.type !== 'list' &&
-                      block.type !== 'table'
-                    ) {
-                      e.preventDefault();
-                      commitBlock(index);
+                      skipNextBlurRef.current = true;
+                      commitInsertAfter(index, false);
                     } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                       e.preventDefault();
-                      commitBlock(index);
+                      skipNextBlurRef.current = true;
+                      commitInsertAfter(index, false);
+                    } else if (e.key === 'Enter' && !e.shiftKey && !isFence) {
+                      e.preventDefault();
+                      commitInsertAfter(index, true);
                     }
                   }}
                   fontSize={fontSize}
+                  placeholder=""
                 />
               </div>
-            );
-          }
-
-          return (
-            <div
-              key={`${block.type}-${block.startLine}-${index}`}
-              onClick={() => {
-                if (hasTextSelection()) return;
-                setDraft(block.raw);
-                setEditingIndex(index);
-              }}
-              className="cursor-text"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              {renderBlock(block, fontSize)}
-            </div>
-          );
-        })}
+            )}
+          </div>
+        ))}
       </div>
       <div
         className="mt-2 min-h-[2rem] cursor-text"
         onClick={() => {
           if (hasTextSelection()) return;
           if (editingIndex !== -2) {
+            setInsertAfterIndex(null);
             setDraft('');
             setEditingIndex(-2);
+            setAppendSeq(s => s + 1);
           }
         }}
       >
         {editingIndex === -2 && (
           <AutoSizeTextarea
+            key={`append-${appendSeq}`}
             value={draft}
             onChange={setDraft}
-            onBlur={() => {
-              if (draft.trim()) {
-                onChange(`${(value || '').replace(/\s*$/, '')}\n\n${draft}`);
-              }
-              setEditingIndex(null);
-            }}
+            onBlur={() =>
+              handleSafeBlur(() => {
+                if (draft.trim()) {
+                  emitChange(`${(value || '').replace(/\s*$/, '')}\n\n${draft}`);
+                }
+                setEditingIndex(null);
+              })
+            }
             onKeyDown={e => {
               const isFence = draft.trimStart().startsWith('```');
               if (e.key === 'Escape') {
                 e.preventDefault();
+                skipNextBlurRef.current = true;
                 if (draft.trim()) {
-                  onChange(`${(value || '').replace(/\s*$/, '')}\n\n${draft}`);
+                  emitChange(`${(value || '').replace(/\s*$/, '')}\n\n${draft}`);
                 }
                 setEditingIndex(null);
-              } else if (e.key === 'Enter' && (!e.shiftKey && !isFence || e.metaKey || e.ctrlKey)) {
+              } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
+                skipNextBlurRef.current = true;
                 if (draft.trim()) {
-                  onChange(`${(value || '').replace(/\s*$/, '')}\n\n${draft}`);
+                  emitChange(`${(value || '').replace(/\s*$/, '')}\n\n${draft}`);
                 }
                 setEditingIndex(null);
+              } else if (e.key === 'Enter' && !e.shiftKey && !isFence) {
+                e.preventDefault();
+                skipNextBlurRef.current = true;
+                if (draft.trim()) {
+                  emitChange(`${(value || '').replace(/\s*$/, '')}\n\n${draft}`);
+                  setDraft('');
+                  setEditingIndex(-2);
+                  setAppendSeq(s => s + 1);
+                } else {
+                  setEditingIndex(null);
+                }
               }
             }}
             fontSize={fontSize}

@@ -269,7 +269,6 @@ function isSafeSvgValue(val) {
   if (typeof val !== 'string') return false;
   if (/javascript:|data:|vbscript:|expression\s*\(/i.test(val)) return false;
   if (/url\s*\(/i.test(val)) {
-    // Allow internal fragment references like url(#arrow) only
     return /^\s*url\(\s*#[a-zA-Z0-9_-]+\s*\)\s*$/.test(val);
   }
   return true;
@@ -295,12 +294,10 @@ function parseInlineStyle(styleStr) {
 function convertNode(node, keyPrefix, inSvg) {
   if (!node) return null;
 
-  // Text node
   if (node.nodeType === 3) {
     return node.textContent;
   }
 
-  // Element node only
   if (node.nodeType !== 1) {
     return null;
   }
@@ -311,7 +308,6 @@ function convertNode(node, keyPrefix, inSvg) {
   const isSvgNode = inSvg || rawTag === 'svg';
   const allowedTags = isSvgNode ? ALLOWED_SVG_TAGS : ALLOWED_HTML_TAGS;
   if (!allowedTags.has(rawTag)) {
-    // Unwrap unknown non-blocked containers by rendering safe children
     const unwrapped = [];
     for (let i = 0; i < node.childNodes.length; i++) {
       const child = convertNode(node.childNodes[i], `${keyPrefix}-${i}`, isSvgNode);
@@ -381,10 +377,6 @@ function convertNode(node, keyPrefix, inSvg) {
   return createElement(finalTag, props, ...children);
 }
 
-/**
- * Parses raw HTML or SVG markup into safe React elements using DOMParser.
- * Zero dangerouslySetInnerHTML; strictly strips scripts, handlers, foreignObject, and unsafe URLs.
- */
 export function renderSafeMarkup(markup, keyPrefix = 'sm') {
   if (!markup || typeof markup !== 'string') return null;
   if (typeof window === 'undefined' || typeof DOMParser === 'undefined') {
