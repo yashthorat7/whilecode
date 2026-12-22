@@ -352,6 +352,12 @@ function extractEntrySignature(code, hasSolutionClass) {
   return last;
 }
 
+function countLinesBefore(fullCode, marker) {
+  const idx = fullCode.indexOf(marker);
+  if (idx <= 0) return 0;
+  return fullCode.slice(0, idx).split('\n').length - 1;
+}
+
 function generateClassWrapper(classCode, className) {
   const members = extractPublicMembers(classCode, className);
   const ctors = members.filter(m => m.isCtor);
@@ -375,13 +381,14 @@ function generateClassWrapper(classCode, className) {
     })
     .join('\n');
 
-  return `
-#include <bits/stdc++.h>
+  const prefix = `#include <bits/stdc++.h>
 using namespace std;
 ${CPP_INPUT_HELPERS}
 ${CPP_LEETCODE_STRUCTS}
 
-${classCode}
+`;
+
+  const code = `${prefix}${classCode}
 
 template<typename T>
 T parseArg(const string& s) {
@@ -425,17 +432,25 @@ ${methodLines}
         cout << "${DELIMITER}" << endl;
     }
     return 0;
-}
-`.trim();
+}`.trim();
+
+  return { code, lineOffset: countLinesBefore(code, classCode) };
 }
 
 function generateCppWrapper(userCode, hasSolutionClass = false) {
-  if (!userCode) return '';
+  if (!userCode) return { code: '', lineOffset: 0 };
   const cleaned = stripBoilerplate(userCode);
   const sig = extractEntrySignature(cleaned, hasSolutionClass);
-  if (!sig) return `#include <bits/stdc++.h>\nusing namespace std;\n\n${userCode}`;
+  if (!sig) {
+    const prefix = `#include <bits/stdc++.h>\nusing namespace std;\n\n`;
+    return {
+      code: `${prefix}${userCode}`,
+      lineOffset: prefix.split('\n').length - 1,
+    };
+  }
 
-  let wrapper = `#include <bits/stdc++.h>\nusing namespace std;\n${CPP_INPUT_HELPERS}\n${CPP_LEETCODE_STRUCTS}\n${cleaned}\n\nint main() {\n    ios_base::sync_with_stdio(false); cin.tie(NULL); cout << boolalpha;\n    while (cin >> ws && cin.peek() != EOF) {\n`;
+  const prefix = `#include <bits/stdc++.h>\nusing namespace std;\n${CPP_INPUT_HELPERS}\n${CPP_LEETCODE_STRUCTS}\n`;
+  let wrapper = `${prefix}${cleaned}\n\nint main() {\n    ios_base::sync_with_stdio(false); cin.tie(NULL); cout << boolalpha;\n    while (cin >> ws && cin.peek() != EOF) {\n`;
 
   sig.args.forEach((arg, i) => {
     wrapper += `        ${arg.cleanType} ${arg.name}{};\n`;
@@ -447,14 +462,34 @@ function generateCppWrapper(userCode, hasSolutionClass = false) {
   const isVoid = sig.returnType === 'void' || sig.returnType.endsWith(' void');
   wrapper += isVoid ? `        ${call};\n` : `        cout << ${call} << endl;\n`;
   wrapper += `        cout << "${DELIMITER}" << endl;\n    }\n    return 0;\n}`;
-  return wrapper;
+  return { code: wrapper, lineOffset: prefix.split('\n').length - 1 };
+}
+
+function ensureCHeaders(code) {
+  const required = ['stdio.h', 'stdlib.h', 'string.h', 'stdbool.h'];
+  const missing = required.filter(
+    h => !new RegExp(`^\\s*#include\\s*<\\s*${h.replace('.', '\\.')}\\s*>`, 'm').test(code)
+  );
+  if (!missing.length) return { code, lineOffset: 0 };
+  const prefix = `${missing.map(h => `#include <${h}>`).join('\n')}\n\n`;
+  return { code: `${prefix}${code}`, lineOffset: prefix.split('\n').length - 1 };
 }
 
 function generateCWrapper(userCode) {
-  return `#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdbool.h>\n\n${userCode}\n\nint main() {\n    return 0;\n}`;
+  if (!userCode) return { code: '', lineOffset: 0 };
+  const masked = maskCommentsAndStrings(userCode);
+  const hasMain = /\b(?:int|void)\s+main\s*\([^)]*\)[^{;]*\{/.test(masked);
+  const { code: withHeaders, lineOffset } = ensureCHeaders(userCode);
+  if (hasMain) {
+    return { code: withHeaders, lineOffset };
+  }
+  return {
+    code: `${withHeaders}\n\nint main() {\n    fprintf(stderr, "No main() entry point found. Add int main() to run C code.\\n");\n    return 1;\n}`,
+    lineOffset,
+  };
 }
 
-export function getFullCode(userCode, language = 'cpp') {
+export function getFullCodeWithMeta(userCode, language = 'cpp') {
   if (language === 'cpp') {
     const struct = detectStructure(userCode);
     if (struct.type === 'class') {
@@ -463,5 +498,9 @@ export function getFullCode(userCode, language = 'cpp') {
     return generateCppWrapper(userCode, struct.hasSolutionClass);
   }
   if (language === 'c') return generateCWrapper(userCode);
-  return userCode;
+  return { code: userCode, lineOffset: 0 };
+}
+
+export function getFullCode(userCode, language = 'cpp') {
+  return getFullCodeWithMeta(userCode, language).code;
 }

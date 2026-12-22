@@ -24,12 +24,6 @@ export const LANGUAGE_OPTIONS = [
 
 export const FONT_SIZE_RANGE = { min: 10, max: 24, default: 14 };
 
-export const PISTON_CONFIG = {
-  COMPILE_TIMEOUT: 10000,
-  RUN_TIMEOUT: 5000,
-  MEMORY_LIMIT: 268435456,
-};
-
 export function isDefaultOrTrivialCode(code) {
   if (!code || typeof code !== 'string') return true;
   const trimmed = code.trim();

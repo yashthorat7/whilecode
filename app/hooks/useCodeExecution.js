@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, useCallback } from 'react';
-import { getFullCode } from '@/app/utils/codeTemplate';
+import { getFullCodeWithMeta } from '@/app/utils/codeTemplate';
+import { formatConciseError } from '@/app/utils/errorFormatter';
 import { DELIMITER } from '@/app/utils/constants';
 
 export const useCodeExecution = () => {
@@ -11,7 +12,7 @@ export const useCodeExecution = () => {
 
   const run = useCallback(
     async (tab, updateTestCase) => {
-      if (isRunning || !tab) return;
+      if (isRunning || !tab) return { ok: false, skipped: true };
 
       setIsRunning(true);
       setGlobalError(null);
@@ -30,11 +31,13 @@ export const useCodeExecution = () => {
 
       if (!validCases.length) {
         setIsRunning(false);
-        return;
+        return { ok: false, error: 'No valid test cases to run.', caseResults: [] };
       }
 
       const combinedInput = validCases.map(tc => tc.input).join('\n') + '\n';
-      const sourceCode = getFullCode(tab.code, tab.language);
+      const meta = getFullCodeWithMeta(tab.code, tab.language);
+      const sourceCode = meta.code;
+      const lineOffset = meta.lineOffset || 0;
 
       try {
         const response = await fetch('/api/compile', {
@@ -43,29 +46,58 @@ export const useCodeExecution = () => {
           body: JSON.stringify({ code: sourceCode, input: combinedInput, language: tab.language }),
         });
 
-        const data = await response.json();
-
-        if (data.error) {
-          setGlobalError(data.error.includes('Compilation Error') ? data.error : null);
-          validCases.forEach(tc =>
-            updateTestCase(tc.id, { status: 'error', output: data.error }, tab.id)
-          );
-        } else {
-          const outputs = (data.output || '').split(DELIMITER).map(s => s.trim());
-          validCases.forEach((tc, i) =>
-            updateTestCase(tc.id, { status: 'success', output: outputs[i] || '' }, tab.id)
-          );
-          setExecutionTime(data.time);
+        let data = null;
+        try {
+          data = await response.json();
+        } catch {
+          data = null;
         }
+
+        if (!response.ok || data?.error) {
+          const rawMessage =
+            (data && typeof data.error === 'string' && data.error) ||
+            (response.ok
+              ? 'Execution failed.'
+              : `Executor Error: ${response.status} (${response.statusText || 'Request failed'})`);
+          const conciseError = formatConciseError(rawMessage, lineOffset, 3);
+          setGlobalError(conciseError);
+          validCases.forEach(tc =>
+            updateTestCase(tc.id, { status: 'error', output: conciseError }, tab.id)
+          );
+          return {
+            ok: false,
+            error: conciseError,
+            caseResults: validCases.map(tc => ({
+              input: tc.input,
+              expectedOutput: tc.expectedOutput ?? '',
+              output: conciseError,
+              status: 'error',
+            })),
+          };
+        }
+
+        const outputs = (data?.output || '').split(DELIMITER).map(s => s.trim());
+        const caseResults = validCases.map((tc, i) => {
+          const actual = outputs[i] || '';
+          updateTestCase(tc.id, { status: 'success', output: actual }, tab.id);
+          return {
+            input: tc.input,
+            expectedOutput: tc.expectedOutput ?? '',
+            output: actual,
+            status: 'success',
+          };
+        });
+        setExecutionTime(data?.time ?? null);
+        return { ok: true, error: null, time: data?.time ?? null, caseResults };
       } catch (err) {
-        setGlobalError('Failed to execute code. Please check your connection or server.');
+        const rawMsg =
+          err?.message || 'Failed to execute code. Please check your connection or server.';
+        const conciseError = formatConciseError(rawMsg, lineOffset, 3);
+        setGlobalError(conciseError);
         validCases.forEach(tc =>
-          updateTestCase(
-            tc.id,
-            { status: 'error', output: err.message || 'Execution failed' },
-            tab.id
-          )
+          updateTestCase(tc.id, { status: 'error', output: conciseError }, tab.id)
         );
+        return { ok: false, error: conciseError, caseResults: [] };
       } finally {
         setIsRunning(false);
       }
