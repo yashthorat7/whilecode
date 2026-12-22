@@ -7,7 +7,9 @@ export default function EditorPanel({
   fontSize,
   theme,
   onRun,
+  onSaveShortcut,
   isRunning,
+  editorApiRef,
 }) {
   if (!activeTab) return <Panel className="relative z-10 -mt-px flex-1 rounded-tl-none" />;
 
@@ -19,6 +21,9 @@ export default function EditorPanel({
         theme={theme}
         fontSize={fontSize}
         onChange={updateTabCode}
+        onRunShortcut={() => onRun(activeTab)}
+        onSaveShortcut={onSaveShortcut}
+        editorApiRef={editorApiRef}
       />
       <div className="absolute top-2 right-2 z-20">
         <button className="run-btn" onClick={() => onRun(activeTab)} disabled={isRunning}>

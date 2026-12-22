@@ -1,7 +1,7 @@
 'use client';
 
 import Editor from '@monaco-editor/react';
-import { useMemo, useCallback } from 'react';
+import { useMemo, useCallback, useRef, useEffect } from 'react';
 
 export default function CodeEditor({
   value,
@@ -9,7 +9,92 @@ export default function CodeEditor({
   theme = 'dark',
   fontSize = 14,
   onChange,
+  onRunShortcut,
+  onSaveShortcut,
+  editorApiRef,
 }) {
+  const onRunRef = useRef(onRunShortcut);
+  const onSaveRef = useRef(onSaveShortcut);
+  const editorInstanceRef = useRef(null);
+
+  useEffect(() => {
+    onRunRef.current = onRunShortcut;
+  }, [onRunShortcut]);
+
+  useEffect(() => {
+    onSaveRef.current = onSaveShortcut;
+  }, [onSaveShortcut]);
+
+  useEffect(() => {
+    return () => {
+      editorInstanceRef.current = null;
+      if (editorApiRef) {
+        editorApiRef.current = null;
+      }
+    };
+  }, [editorApiRef]);
+
+  const handleMount = useCallback(
+    (editor, monaco) => {
+      editorInstanceRef.current = editor;
+
+      if (editorApiRef) {
+        editorApiRef.current = {
+          applyEdit: nextCode => {
+            const model = editor.getModel();
+            if (!model || typeof nextCode !== 'string') return false;
+            if (model.getValue() === nextCode) return false;
+            editor.pushUndoStop();
+            editor.executeEdits('ai', [
+              {
+                range: model.getFullModelRange(),
+                text: nextCode,
+                forceMoveMarkers: true,
+              },
+            ]);
+            editor.pushUndoStop();
+            return true;
+          },
+          runCommand: cmd => {
+            const model = editor.getModel();
+            if (!model) return false;
+            if (cmd === 'undo') {
+              editor.focus();
+              editor.trigger('ai', 'undo', null);
+              return true;
+            }
+            if (cmd === 'redo') {
+              editor.focus();
+              editor.trigger('ai', 'redo', null);
+              return true;
+            }
+            if (cmd === 'format') {
+              editor.getAction('editor.action.formatDocument')?.run();
+              return true;
+            }
+            if (cmd === 'focus') {
+              editor.focus();
+              return true;
+            }
+            if (cmd === 'selectAll') {
+              editor.focus();
+              editor.setSelection(model.getFullModelRange());
+              return true;
+            }
+            return false;
+          },
+        };
+      }
+
+      editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+        onRunRef.current?.();
+      });
+      editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+        onSaveRef.current?.();
+      });
+    },
+    [editorApiRef]
+  );
   const handleBeforeMount = useCallback(monaco => {
     monaco.editor.defineTheme('cp-dark', {
       base: 'vs-dark',
@@ -108,6 +193,7 @@ export default function CodeEditor({
         value={value}
         theme={theme === 'dark' ? 'cp-dark' : 'cp-light'}
         beforeMount={handleBeforeMount}
+        onMount={handleMount}
         onChange={onChange}
         options={options}
         loading={<div className="h-full w-full bg-inherit" />}
