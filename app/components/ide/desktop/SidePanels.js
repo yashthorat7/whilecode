@@ -1,106 +1,152 @@
 import { useState, useRef, useEffect } from 'react';
 import NotesPanel from './NotesPanel';
-import InputPanel from './InputPanel';
-import OutputPanel from './OutputPanel';
+import AiChatPanel from './AiChatPanel';
 import ResizeHandle from '../../ui/ResizeHandle';
 import SaveModal from './SaveModal';
 
+const DEFAULT_NOTES_PCT = 55;
+const HEADER_HEIGHT_PX = 28;
+const HANDLE_HEIGHT_PX = 8;
+const SNAP_THRESHOLD_PX = 48;
+const CROSSHAIR_SNAP_PX = 14;
+
 export default function SidePanels({
-  showNotes,
   isSaveModalOpen,
   setIsSaveModalOpen,
   tabs,
   activeTabId,
   activeTab,
   updateTabNotes,
-  updateTestCase,
-  addTestCase,
-  removeTestCase,
-  globalError,
-  onAiAction,
+  chatMessages,
+  onSendAiMessage,
+  onClearAiChat,
   loadingAction,
   aiError,
-  onClearAiError,
-  complexity,
   fontSize,
-  onResetOutput,
+  notesCollapsed,
+  setNotesCollapsed,
+  chatCollapsed,
+  setChatCollapsed,
+  notesMode,
+  onToggleNotesMode,
+  composerRef,
+  ioSplitTopPx,
+  aiSplitTopRef,
 }) {
-  const [heights, setHeights] = useState(showNotes ? [33.3, 33.3, 33.4] : [0, 50, 50]);
+  const [notesPct, setNotesPct] = useState(DEFAULT_NOTES_PCT);
+  const lastNotesPctRef = useRef(DEFAULT_NOTES_PCT);
   const containerRef = useRef(null);
 
   useEffect(() => {
-    setHeights(showNotes ? [33.3, 33.3, 33.4] : [0, 50, 50]);
-  }, [showNotes]);
-
-  const handleResize = (index, deltaY) => {
-    if (!containerRef.current) return;
-    const totalHeight = containerRef.current.offsetHeight;
-    if (totalHeight <= 0) return;
-
-    const minPx = 28;
-    const snapPx = 72;
-    const minPercent = (minPx / totalHeight) * 100;
-    const snapPercent = (snapPx / totalHeight) * 100;
-    const deltaPercent = (deltaY / totalHeight) * 100;
-
-    setHeights(prev => {
-      const next = [...prev];
-      let newI = next[index] + deltaPercent;
-      let newNext = next[index + 1] - deltaPercent;
-
-      if (deltaPercent < 0 && newI < snapPercent) {
-        newI = minPercent;
-        newNext = next[index] + next[index + 1] - minPercent;
-      } else if (deltaPercent > 0 && newNext < snapPercent) {
-        newNext = minPercent;
-        newI = next[index] + next[index + 1] - minPercent;
+    if (!aiSplitTopRef) return;
+    const updateAiSplit = () => {
+      if (!containerRef.current || notesCollapsed || chatCollapsed) {
+        aiSplitTopRef.current = null;
+        return;
       }
+      const totalHeight = containerRef.current.getBoundingClientRect().height;
+      const availH = totalHeight - HANDLE_HEIGHT_PX;
+      if (availH <= 0) {
+        aiSplitTopRef.current = null;
+        return;
+      }
+      aiSplitTopRef.current = (availH * notesPct) / 100;
+    };
 
-      if (newI < minPercent || newNext < minPercent) return prev;
-      next[index] = newI;
-      next[index + 1] = newNext;
-      return next;
-    });
+    updateAiSplit();
+    window.addEventListener('resize', updateAiSplit);
+    return () => window.removeEventListener('resize', updateAiSplit);
+  }, [notesPct, notesCollapsed, chatCollapsed, aiSplitTopRef]);
+
+  const handleResize = (_deltaY, clientY) => {
+    if (!containerRef.current || typeof clientY !== 'number') return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const totalHeight = rect.height;
+    const availH = totalHeight - HANDLE_HEIGHT_PX;
+    if (availH <= 0) return;
+
+    const relY = clientY - rect.top;
+
+    // Top snap: collapse NOTES to header-only 28px
+    if (relY < HEADER_HEIGHT_PX + SNAP_THRESHOLD_PX) {
+      if (!notesCollapsed) {
+        lastNotesPctRef.current = notesPct;
+      }
+      setNotesCollapsed(true);
+      setChatCollapsed(false);
+      return;
+    }
+
+    // Bottom snap: collapse AI to header-only 28px
+    if (totalHeight - relY < HEADER_HEIGHT_PX + SNAP_THRESHOLD_PX) {
+      if (!chatCollapsed) {
+        lastNotesPctRef.current = notesPct;
+      }
+      setChatCollapsed(true);
+      setNotesCollapsed(false);
+      return;
+    }
+
+    // Align top edge of right ResizeHandle (availH * notesPct / 100) with left ioSplitTopPx
+    let targetNotesPx = relY - HANDLE_HEIGHT_PX / 2;
+    if (
+      typeof ioSplitTopPx === 'number' &&
+      Math.abs(targetNotesPx - ioSplitTopPx) <= CROSSHAIR_SNAP_PX
+    ) {
+      targetNotesPx = ioSplitTopPx;
+    }
+
+    setNotesCollapsed(false);
+    setChatCollapsed(false);
+    const nextPct = Math.min(Math.max((targetNotesPx / availH) * 100, 5), 95);
+    setNotesPct(nextPct);
+    lastNotesPctRef.current = nextPct;
   };
 
-  useEffect(() => {
-    if (!containerRef.current) return;
-    const observer = new ResizeObserver(() => {
-      const totalHeight = containerRef.current?.offsetHeight || 0;
-      if (totalHeight <= 0) return;
+  const resetSplit = () => {
+    setNotesCollapsed(false);
+    setChatCollapsed(false);
+    setNotesPct(DEFAULT_NOTES_PCT);
+    lastNotesPctRef.current = DEFAULT_NOTES_PCT;
+  };
 
-      const minPercent = (32 / totalHeight) * 100;
-      setHeights(prev => {
-        const next = [...prev];
-        let changed = false;
+  const toggleNotes = () => {
+    if (notesCollapsed) {
+      setNotesCollapsed(false);
+      setNotesPct(lastNotesPctRef.current);
+    } else {
+      lastNotesPctRef.current = notesPct;
+      setNotesCollapsed(true);
+    }
+  };
 
-        for (let i = 0; i < next.length; i++) {
-          if (next[i] > 0 && next[i] < minPercent) {
-            next[i] = minPercent;
-            changed = true;
-          }
-        }
+  const toggleChat = () => {
+    if (chatCollapsed) {
+      setChatCollapsed(false);
+      setNotesPct(lastNotesPctRef.current);
+    } else {
+      lastNotesPctRef.current = notesPct;
+      setChatCollapsed(true);
+    }
+  };
 
-        if (changed) {
-          const sum = next.reduce((a, b) => a + b, 0);
-          return next.map(h => (h / sum) * 100);
-        }
-        return prev;
-      });
-    });
+  const notesStyle = notesCollapsed
+    ? { height: HEADER_HEIGHT_PX, flex: `0 0 ${HEADER_HEIGHT_PX}px` }
+    : chatCollapsed
+      ? { flex: '1 1 0px' }
+      : { flex: `${notesPct} ${notesPct} 0px` };
 
-    observer.observe(containerRef.current);
-    return () => observer.disconnect();
-  }, []);
+  const chatStyle = chatCollapsed
+    ? { height: HEADER_HEIGHT_PX, flex: `0 0 ${HEADER_HEIGHT_PX}px` }
+    : notesCollapsed
+      ? { flex: '1 1 0px' }
+      : { flex: `${100 - notesPct} ${100 - notesPct} 0px` };
 
   return (
     <div className="relative flex-1 overflow-hidden">
       {isSaveModalOpen && (
         <div className="modal-overlay">
-          <div
-            className="flex w-full flex-col"
-            style={{ height: showNotes ? `${Math.max(heights[0], 30)}%` : '33.33%' }}
-          >
+          <div className="flex w-full flex-col" style={{ height: '40%' }}>
             <SaveModal
               tabs={tabs}
               activeTabId={activeTabId}
@@ -109,43 +155,38 @@ export default function SidePanels({
           </div>
         </div>
       )}
+
       <div ref={containerRef} className="hidden h-full md:flex md:flex-col">
-        {showNotes && (
-          <>
-            <div
-              style={{ flex: `${heights[0]} ${heights[0]} 0px` }}
-              className="flex min-h-0 flex-col"
-            >
-              <NotesPanel
-                notes={activeTab?.notes}
-                updateNotes={updateTabNotes}
-                onAiAction={onAiAction}
-                loadingAction={loadingAction}
-                aiError={aiError}
-                onClearAiError={onClearAiError}
-                fontSize={fontSize}
-              />
-            </div>
-            <ResizeHandle orientation="horizontal" onResize={d => handleResize(0, d)} />
-          </>
-        )}
-        <div style={{ flex: `${heights[1]} ${heights[1]} 0px` }} className="flex min-h-0 flex-col">
-          <InputPanel
-            testCases={activeTab?.testCases || []}
-            addTestCase={addTestCase}
-            removeTestCase={removeTestCase}
-            updateTestCase={updateTestCase}
+        <div style={notesStyle} className="flex min-h-0 flex-col">
+          <NotesPanel
+            tabId={activeTabId}
+            notes={activeTab?.notes}
+            updateNotes={updateTabNotes}
             fontSize={fontSize}
+            isCollapsed={notesCollapsed}
+            onToggleCollapse={toggleNotes}
+            mode={notesMode}
+            onToggleMode={onToggleNotesMode}
           />
         </div>
-        <ResizeHandle orientation="horizontal" onResize={d => handleResize(1, d)} />
-        <div style={{ flex: `${heights[2]} ${heights[2]} 0px` }} className="flex min-h-0 flex-col">
-          <OutputPanel
-            testCases={activeTab?.testCases || []}
-            globalError={globalError}
-            complexity={complexity}
+
+        <ResizeHandle
+          orientation="horizontal"
+          onResize={handleResize}
+          onDoubleClick={resetSplit}
+        />
+
+        <div style={chatStyle} className="flex min-h-0 flex-col">
+          <AiChatPanel
+            messages={chatMessages}
+            onSend={onSendAiMessage}
+            onClear={onClearAiChat}
+            loading={!!loadingAction}
+            aiError={aiError}
             fontSize={fontSize}
-            onResetOutput={onResetOutput}
+            isCollapsed={chatCollapsed}
+            onToggleCollapse={toggleChat}
+            composerRef={composerRef}
           />
         </div>
       </div>

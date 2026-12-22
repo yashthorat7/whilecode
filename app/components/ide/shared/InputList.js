@@ -32,7 +32,7 @@ export default function InputList({ testCases, removeTestCase, updateTestCase, f
           <textarea
             style={{ fontSize, color: 'var(--text-primary)' }}
             className="w-full resize-none bg-transparent font-mono whitespace-pre-wrap outline-none"
-            placeholder="..."
+            placeholder=""
             value={tc.input}
             onChange={e => updateTestCase(tc.id, { input: e.target.value })}
             onInput={e => autoHeight(e.target)}

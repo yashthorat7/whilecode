@@ -29,7 +29,7 @@ export default function SaveModal({ tabs, activeTabId, onClose }) {
   const [copiedId, setCopiedId] = useState(null);
 
   useEffect(() => {
-    if (!selectedIds.includes(activeTabId)) setSelectedIds(p => [...p, activeTabId]);
+    setSelectedIds(prev => (prev.includes(activeTabId) ? prev : [...prev, activeTabId]));
   }, [activeTabId]);
 
   const toggleTab = id =>

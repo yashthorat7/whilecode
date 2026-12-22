@@ -3,66 +3,103 @@ import { useState, useEffect, useRef } from 'react';
 export default function ResizeHandle({
   orientation = 'vertical',
   onResize,
+  onDoubleClick,
+  onDragStart,
+  onDragEnd,
   className = '',
   isMobileResize,
 }) {
   const [isDragging, setIsDragging] = useState(false);
   const lastPos = useRef(0);
+  const activePointerId = useRef(null);
+  const targetRef = useRef(null);
+  const onResizeRef = useRef(onResize);
+  const onDragStartRef = useRef(onDragStart);
+  const onDragEndRef = useRef(onDragEnd);
+
+  useEffect(() => {
+    onResizeRef.current = onResize;
+  }, [onResize]);
+
+  useEffect(() => {
+    onDragStartRef.current = onDragStart;
+  }, [onDragStart]);
+
+  useEffect(() => {
+    onDragEndRef.current = onDragEnd;
+  }, [onDragEnd]);
 
   useEffect(() => {
     if (!isDragging) return;
 
-    const onMove = e => {
-      if (e.type === 'touchmove') e.preventDefault();
-      const pos = e.touches
-        ? orientation === 'vertical'
-          ? e.touches[0].clientX
-          : e.touches[0].clientY
-        : orientation === 'vertical'
-          ? e.clientX
-          : e.clientY;
-      const movement = pos - lastPos.current;
-      lastPos.current = pos;
-      if (movement !== 0) onResize?.(movement);
-    };
+    const getPos = e => (orientation === 'vertical' ? e.clientX : e.clientY);
 
-    const onUp = () => {
+    const endDrag = () => {
+      if (targetRef.current && activePointerId.current !== null) {
+        try {
+          if (targetRef.current.hasPointerCapture(activePointerId.current)) {
+            targetRef.current.releasePointerCapture(activePointerId.current);
+          }
+        } catch {
+          // ignore if capture already released
+        }
+      }
+      activePointerId.current = null;
       setIsDragging(false);
       document.body.style.cursor = '';
-      document.body.style.pointerEvents = '';
+      document.body.style.userSelect = '';
+      onDragEndRef.current?.();
     };
 
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    window.addEventListener('touchmove', onMove, { passive: false });
-    window.addEventListener('touchend', onUp);
+    const onMove = e => {
+      if (activePointerId.current !== null && e.pointerId !== activePointerId.current) return;
+      if (e.pointerType === 'mouse' && e.buttons === 0) {
+        endDrag();
+        return;
+      }
+      const pos = getPos(e);
+      const movement = pos - lastPos.current;
+      lastPos.current = pos;
+      if (movement !== 0) {
+        onResizeRef.current?.(movement, pos);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+    window.addEventListener('blur', endDrag);
     return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      window.removeEventListener('touchmove', onMove);
-      window.removeEventListener('touchend', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('pointercancel', endDrag);
+      window.removeEventListener('blur', endDrag);
     };
-  }, [isDragging, orientation, onResize]);
+  }, [isDragging, orientation]);
 
-  const handleStart = e => {
-    const pos = e.touches
-      ? orientation === 'vertical'
-        ? e.touches[0].clientX
-        : e.touches[0].clientY
-      : orientation === 'vertical'
-        ? e.clientX
-        : e.clientY;
+  const handlePointerDown = e => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.preventDefault();
+    const pos = orientation === 'vertical' ? e.clientX : e.clientY;
     lastPos.current = pos;
+    activePointerId.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
     setIsDragging(true);
     document.body.style.cursor = orientation === 'vertical' ? 'ew-resize' : 'ns-resize';
-    document.body.style.pointerEvents = 'none';
+    document.body.style.userSelect = 'none';
+    onDragStartRef.current?.();
   };
 
   return (
     <div
-      onMouseDown={handleStart}
-      onTouchStart={handleStart}
-      className={`${orientation === 'vertical' ? 'resize-handle-v' : 'resize-handle-h'} group/handle relative z-50 shrink-0 bg-transparent ${className}`}
+      ref={targetRef}
+      onPointerDown={handlePointerDown}
+      onDoubleClick={onDoubleClick}
+      className={`${orientation === 'vertical' ? 'resize-handle-v' : 'resize-handle-h'} group/handle relative z-50 shrink-0 touch-none bg-transparent ${className}`}
     >
       {isMobileResize && (
         <div

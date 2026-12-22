@@ -12,7 +12,7 @@ export default function OutputList({ testCases, globalError, fontSize = 14 }) {
           className="px-[0.5em] py-[0.75em]"
           style={{ fontSize, color: 'var(--c-error)', fontFamily: 'inherit' }}
         >
-          <span style={{ fontWeight: 700 }}>Error: </span>
+          <span>Error: </span>
           {globalError}
         </div>
       )}
@@ -22,7 +22,7 @@ export default function OutputList({ testCases, globalError, fontSize = 14 }) {
             style={{ fontSize }}
             className={`w-full font-mono whitespace-pre-wrap ${STATUS_CLASS[tc.status] || 'output-idle'}`}
           >
-            {tc.output || '...'}
+            {tc.output || ''}
           </div>
         </div>
       ))}

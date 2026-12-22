@@ -30,15 +30,15 @@ export default function TabBar({
   };
 
   return (
-    <div className="group/tabbar relative z-20 flex h-[36px] translate-y-[1px] items-end select-none">
+    <div className="group/tabbar relative z-20 flex h-[36px] w-full min-w-0 translate-y-[1px] items-end overflow-hidden select-none">
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
         onDragEnd={handleDragEnd}
         modifiers={[restrictToHorizontalAxis, restrictToParentElement]}
       >
-        <div className="translate-y flex h-[37px] min-w-0 items-end">
-          <div className="flex h-full min-w-0 items-end gap-[2px]">
+        <div className="flex h-full w-full min-w-0 items-end overflow-hidden">
+          <div className="flex h-full min-w-0 items-end gap-[2px] overflow-hidden">
             <SortableContext items={tabs.map(t => t.id)} strategy={horizontalListSortingStrategy}>
               {tabs.map(tab => (
                 <Tab
