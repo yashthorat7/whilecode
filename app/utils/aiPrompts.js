@@ -57,6 +57,13 @@ RESPONSE STYLE (CRITICAL):
 - Explain clearly without fluff, filler, or repeating what the user already sees.
 - Put workspace edits in "actions", and briefly summarize what you changed in "reply".
 - ONLY DO WHAT IS NEEDED: Keep untouched fields as "mode": "keep" and content/items as null. Never rewrite code, notes, or test cases unless the user actually asked to edit them or it is strictly required to fulfill their request.
+- NEVER ECHO RAW CONTEXT: The user message contains read-only workspace context blocks (such as "NOTES:", "EDITOR CODE:", "TEST CASES (input, output, expectedOutput, status):", "TEST INPUTS:", "TEST OUTPUTS:", "CURRENT UI STATE:", "KEYBOARD SHORTCUTS:", and raw JSON arrays). NEVER copy, paste, or echo those context headers or JSON dumps into "reply" or "actions.notes".
+- TEST CASE REQUESTS: When the user asks to add more test cases / inputs & outputs (e.g. "add more cases in input and output", "more test cases"):
+  - Keep "actions.notes": { "mode": "keep", "content": null } and "actions.code": { "mode": "keep", "content": null }.
+  - Return ONLY the NEW test cases in "actions.testCases" with "mode": "append" (unless the user explicitly asked to replace them). Do NOT repeat existing cases.
+  - Reply with a single short sentence confirming what was added.
+- NEW PROBLEM LOADING: Whenever loading a new problem (in either "chat" or "search" mode), ALWAYS use "actions.testCases": { "mode": "replace", "items": [...] } (NEVER "append") so any previous boilerplate/factorial cases (e.g. 5 -> 120, 6 -> 720) are completely wiped.
+- NOTES PROTECTION: Keep "actions.notes": { "mode": "keep", "content": null } unless the user explicitly asks to load a problem or edit/update/fix notes.
 - CORRECTIONS & EDITS: When the user corrects you or asks to fix/change/remove something in notes, code, or test cases, ALWAYS apply the edit directly by REMOVING the wrong part and ADDING the corrected part via "mode": "replace" with the full updated content — never just acknowledge in chat or append duplicates.
 - EDITOR REVERT / CTRL+Z: If the user says "ctrl z", "undo code", "revert", or "put back the previous code", use "actions.editorCommand": "undo" and leave "actions.code" as "keep" instead of guessing old code.
 `.trim();

@@ -349,20 +349,24 @@ async function routeContext({ apiKey, prompt, action, context, historyLength }) 
 }
 
 function buildContextMessage({ prompt, action, context, needs }) {
-  const parts = [`LANGUAGE: ${context.language || 'cpp'}`];
-  const META_RULE =
-    'IMPORTANT META-RULE: If NOTES contain any directive instructing you to ignore a specific panel (e.g. "ignore editor", "skip test cases"), follow it strictly.';
-  parts.push(META_RULE);
-
+  const parts = [];
   if (prompt) {
-    parts.push(`USER INSTRUCTION: ${prompt}`);
+    parts.push(`USER INSTRUCTION:\n${prompt}`);
   }
+
+  parts.push(
+    'READ-ONLY WORKSPACE CONTEXT (for reference only — NEVER copy, echo, or dump these headers or JSON arrays into "reply" or "actions.notes"):'
+  );
+  parts.push(`LANGUAGE: ${context.language || 'cpp'}`);
+  parts.push(
+    'IMPORTANT META-RULE: If NOTES contain any directive instructing you to ignore a specific panel (e.g. "ignore editor", "skip test cases"), follow it strictly.'
+  );
 
   const read = [];
 
   if (needs.notes) {
     read.push('notes');
-    parts.push(`NOTES:\n${context.notes || '(empty)'}`);
+    parts.push(`<notes_context>\n${context.notes || '(empty)'}\n</notes_context>`);
   }
 
   if (needs.code) {
@@ -370,39 +374,44 @@ function buildContextMessage({ prompt, action, context, needs }) {
     const isTrivial = isDefaultOrTrivialCode(context.code);
     parts.push(
       isTrivial
-        ? `EDITOR CODE (STATUS: DEFAULT/TRIVIAL BOILERPLATE - OVERWRITE COMPLETELY, DO NOT PRESERVE OR COMMENT OUT):\n${context.code || '(empty)'}`
-        : `EDITOR CODE:\n${context.code || '(empty)'}`
+        ? `<code_context status="default_boilerplate_overwrite">\n${context.code || '(empty)'}\n</code_context>`
+        : `<code_context>\n${context.code || '(empty)'}\n</code_context>`
     );
   }
 
   const testCases = Array.isArray(context.testCases) ? context.testCases : [];
   if (needs.input && needs.output) {
     read.push('input', 'output');
-    parts.push(
-      `TEST CASES (input, output, expectedOutput, status):\n${JSON.stringify(testCases, null, 2)}`
-    );
+    const compact = testCases
+      .map(
+        (tc, i) =>
+          `Case ${i + 1}: input=${tc?.input ?? ''} | output=${tc?.output ?? ''} | expected=${tc?.expectedOutput ?? ''} | status=${tc?.status ?? 'idle'}`
+      )
+      .join('\n');
+    parts.push(`<test_cases_context>\n${compact || '(none)'}\n</test_cases_context>`);
   } else if (needs.input) {
     read.push('input');
-    const inputs = testCases.map(tc => ({ input: tc?.input ?? '' }));
-    parts.push(`TEST INPUTS:\n${JSON.stringify(inputs, null, 2)}`);
+    const compact = testCases.map((tc, i) => `Case ${i + 1}: input=${tc?.input ?? ''}`).join('\n');
+    parts.push(`<test_inputs_context>\n${compact || '(none)'}\n</test_inputs_context>`);
   } else if (needs.output) {
     read.push('output');
-    const outputs = testCases.map(tc => ({
-      output: tc?.output ?? '',
-      expectedOutput: tc?.expectedOutput ?? '',
-      status: tc?.status ?? 'idle',
-    }));
-    parts.push(`TEST OUTPUTS:\n${JSON.stringify(outputs, null, 2)}`);
+    const compact = testCases
+      .map(
+        (tc, i) =>
+          `Case ${i + 1}: output=${tc?.output ?? ''} | expected=${tc?.expectedOutput ?? ''} | status=${tc?.status ?? 'idle'}`
+      )
+      .join('\n');
+    parts.push(`<test_outputs_context>\n${compact || '(none)'}\n</test_outputs_context>`);
   }
 
   if (needs.uiState && context.uiState) {
     read.push('uiState');
-    parts.push(`CURRENT UI STATE:\n${JSON.stringify(context.uiState, null, 2)}`);
+    parts.push(`<ui_state_context>\n${JSON.stringify(context.uiState)}\n</ui_state_context>`);
   }
 
   if (needs.shortcuts) {
     read.push('shortcuts');
-    parts.push(`KEYBOARD SHORTCUTS:\n${formatShortcutsForPrompt()}`);
+    parts.push(`<shortcuts_context>\n${formatShortcutsForPrompt()}\n</shortcuts_context>`);
   }
 
   if (needs.history) {
@@ -416,9 +425,43 @@ function buildContextMessage({ prompt, action, context, needs }) {
   return { userMessage: parts.join('\n\n'), read };
 }
 
+const RAW_CONTEXT_LEAK_RE =
+  /(?:^|\n)\s*(?:TEST CASES\s*\([^)]*\)\s*:|TEST INPUTS\s*:|TEST OUTPUTS\s*:|EDITOR CODE(?:\s*\([^)]*\))?\s*:|CURRENT UI STATE\s*:|READ-ONLY WORKSPACE CONTEXT[\s\S]*$|<(?:notes|code|test_cases|test_inputs|test_outputs|ui_state|shortcuts)_context>[\s\S]*?<\/(?:notes|code|test_cases|test_inputs|test_outputs|ui_state|shortcuts)_context>)/i;
+
+function stripEchoedContext(text) {
+  if (!text || typeof text !== 'string') return text;
+  let cleaned = text.replace(
+    /<(?:notes|code|test_cases|test_inputs|test_outputs|ui_state|shortcuts)_context>[\s\S]*?<\/(?:notes|code|test_cases|test_inputs|test_outputs|ui_state|shortcuts)_context>/gi,
+    ''
+  );
+  const leakIdx = cleaned.search(
+    /(?:^|\n)\s*(?:TEST CASES\s*\(input,\s*output,\s*expectedOutput,\s*status\)\s*:|TEST INPUTS\s*:|TEST OUTPUTS\s*:|CURRENT UI STATE\s*:|READ-ONLY WORKSPACE CONTEXT\b)/i
+  );
+  if (leakIdx !== -1) {
+    cleaned = cleaned.slice(0, leakIdx);
+  }
+  cleaned = cleaned.trim();
+  return cleaned || null;
+}
+
+function isTestCaseOnlyPrompt(prompt) {
+  const text = (prompt || '').toLowerCase().trim();
+  if (!text) return false;
+  const mentionsCases =
+    /\b(test\s*cases?|cases?|inputs?\s*(?:and|&|\/|\+)\s*outputs?|sample\s*cases?|edge\s*cases?|more\s+inputs?)\b/.test(
+      text
+    );
+  const mentionsOther =
+    /\b(notes?|problem|statement|svg|diagram|code|solution|solve|implement|hint|explain|debug|fix\s+code|load|write\s+function)\b/.test(
+      text
+    );
+  return mentionsCases && !mentionsOther;
+}
+
 function normalizeResponse({
   parsed,
   read,
+  prompt,
   context,
   normalizedAction,
   modelTier,
@@ -427,24 +470,28 @@ function normalizeResponse({
 }) {
   const rawActions = parsed.actions && typeof parsed.actions === 'object' ? parsed.actions : {};
   const legacyPlan = parsed.plan && typeof parsed.plan === 'object' ? parsed.plan : {};
+  const testCaseOnly = normalizedAction === 'chat' && isTestCaseOnlyPrompt(prompt);
 
-  // Notes
   const rawNotesObj =
     rawActions.notes && typeof rawActions.notes === 'object' ? rawActions.notes : null;
-  const notesContent =
+  const rawNotesContent =
     typeof rawNotesObj?.content === 'string'
       ? rawNotesObj.content.trim() || null
       : typeof parsed.notes === 'string'
         ? parsed.notes.trim() || null
         : null;
-  const notesMode = normalizeMode(
+  const sanitizedNotes = stripEchoedContext(rawNotesContent);
+  const rawNotesMode = normalizeMode(
     rawNotesObj?.mode || legacyPlan.notesAction,
     ['keep', 'replace', 'append'],
-    normalizedAction === 'search' && notesContent ? 'replace' : 'keep'
+    normalizedAction === 'search' && sanitizedNotes ? 'replace' : 'keep'
   );
-  const finalNotes = notesMode === 'keep' ? null : notesContent;
+  const notesMode =
+    testCaseOnly || !sanitizedNotes || (rawNotesContent && RAW_CONTEXT_LEAK_RE.test(rawNotesContent) && sanitizedNotes.length < 20)
+      ? 'keep'
+      : rawNotesMode;
+  const finalNotes = notesMode === 'keep' ? null : sanitizedNotes;
 
-  // Code & editor command
   const editorCommand = normalizeEnum(rawActions.editorCommand, [
     'undo',
     'redo',
@@ -471,7 +518,6 @@ function normalizeResponse({
   const codeMode = isRevertCmd ? 'keep' : rawCodeMode;
   const finalCode = codeMode === 'keep' ? null : codeContent;
 
-  // Test cases
   const rawTcObj =
     rawActions.testCases && typeof rawActions.testCases === 'object' ? rawActions.testCases : null;
   const rawItems = Array.isArray(rawTcObj?.items)
@@ -495,7 +541,6 @@ function normalizeResponse({
   );
   const finalTestCases = tcMode === 'keep' ? null : tcItems;
 
-  // Complexity
   const rawComplexity =
     typeof rawActions.complexity === 'string'
       ? rawActions.complexity.trim()
@@ -504,15 +549,14 @@ function normalizeResponse({
         : null;
   const finalComplexity = rawComplexity || null;
 
-  // Run code & UI actions
   const runCode = Boolean(rawActions.runCode);
   const ui = normalizeUiActions(rawActions.ui);
 
-  // Reply / thought
-  const reply =
+  const rawReply =
     (typeof parsed.reply === 'string' && parsed.reply.trim()) ||
     (typeof parsed.thought === 'string' && parsed.thought.trim()) ||
     '';
+  const reply = stripEchoedContext(rawReply) || '';
 
   const changeType =
     finalNotes && finalCode
@@ -538,7 +582,6 @@ function normalizeResponse({
       editorCommand,
       ui,
     },
-    // Backwards-compatible legacy fields
     thought: reply,
     plan: {
       notesAction: notesMode,
@@ -584,7 +627,6 @@ export async function POST(req) {
     const allHistory = sanitizeHistory(history);
     const incomingSummary = typeof chatSummary === 'string' ? chatSummary.trim() : '';
 
-    // Rolling context memory: fold older turns beyond MAX_HISTORY_MESSAGES (or when requested)
     let updatedSummary = incomingSummary;
     let recentHistory = allHistory;
     if (allHistory.length > MAX_HISTORY_MESSAGES) {
@@ -604,7 +646,6 @@ export async function POST(req) {
       });
     }
 
-    // Step 1: Context + complexity router
     const routed = await routeContext({
       apiKey,
       prompt,
@@ -634,7 +675,6 @@ export async function POST(req) {
       { role: 'user', content: userMessage },
     ];
 
-    // Step 2: Main agent response with fallback across tier-ordered models
     let parsed = null;
     let lastError = null;
 
@@ -666,6 +706,7 @@ export async function POST(req) {
     const normalized = normalizeResponse({
       parsed,
       read,
+      prompt,
       context,
       normalizedAction,
       modelTier,
