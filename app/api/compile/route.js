@@ -3,34 +3,15 @@ import { execFile } from 'node:child_process';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { LANGUAGE_MAP } from '@/app/utils/languageMap';
 
-const DEFAULT_HOST = 'ce.judge0.com';
-const JUDGE0_API_HOST = process.env.JUDGE0_API_HOST || DEFAULT_HOST;
-const JUDGE0_API_KEY = process.env.JUDGE0_API_KEY;
-
-const JUDGE0_TIMEOUT_MS = 12000;
+const GODBOLT_TIMEOUT_MS = 12000;
+const WANDBOX_TIMEOUT_MS = 22000;
 const LOCAL_COMPILE_TIMEOUT_MS = 10000;
 const LOCAL_RUN_TIMEOUT_MS = 5000;
 const LOCAL_MAX_BUFFER = 1024 * 1024;
 
 function isLocalCompilerAllowed() {
   return process.env.NODE_ENV !== 'production' || process.env.ENABLE_LOCAL_COMPILER === 'true';
-}
-
-function isHtmlResponse(text) {
-  if (!text || typeof text !== 'string') return false;
-  return /<!doctype\s+html|<html[\s>]/i.test(text);
-}
-
-function formatExecutorError(status, rawText) {
-  if (isHtmlResponse(rawText)) {
-    return `Executor Error: ${status} (Judge0 CE unavailable)`;
-  }
-  const trimmed = (rawText || '').trim().slice(0, 300);
-  return trimmed
-    ? `Executor Error: ${status}\n${trimmed}`
-    : `Executor Error: ${status} (Judge0 CE unavailable)`;
 }
 
 function execFileWithStdin(cmd, args, { timeout, stdin = '' }) {
@@ -80,12 +61,14 @@ async function runLocalCompiler({ code, input, language }) {
     } catch (compileErr) {
       if (compileErr.killed) {
         return {
+          ok: true,
           status: 200,
           body: { error: 'Compilation Error:\nCompiler timed out.', executor: 'local' },
         };
       }
       const details = (compileErr.stderr || compileErr.message || 'Unknown compiler error').trim();
       return {
+        ok: true,
         status: 200,
         body: { error: `Compilation Error:\n${details}`, executor: 'local' },
       };
@@ -99,12 +82,14 @@ async function runLocalCompiler({ code, input, language }) {
       });
       const elapsed = ((Date.now() - start) / 1000).toFixed(3);
       return {
+        ok: true,
         status: 200,
         body: { output: stdout || '', time: elapsed, executor: 'local' },
       };
     } catch (runErr) {
       if (runErr.killed || runErr.code === 'ETIMEDOUT') {
         return {
+          ok: true,
           status: 200,
           body: { error: 'Runtime Error:\nTime Limit Exceeded', executor: 'local' },
         };
@@ -114,6 +99,7 @@ async function runLocalCompiler({ code, input, language }) {
         : `Exit code ${runErr.code ?? 'unknown'}`;
       const details = (runErr.stderr || '').trim();
       return {
+        ok: true,
         status: 200,
         body: {
           error: details ? `Runtime Error:\n${reason}\n${details}` : `Runtime Error:\n${reason}`,
@@ -123,14 +109,177 @@ async function runLocalCompiler({ code, input, language }) {
     }
   } catch (err) {
     console.error('[Compile API] Local compiler failed:', err);
-    return {
-      status: 500,
-      body: { error: `Local execution failed: ${err.message}` },
-    };
+    return { ok: false, status: 500, error: `Local execution failed: ${err.message}` };
   } finally {
     if (tmpDir) {
       await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
+  }
+}
+
+function formatGodboltStreams(streams) {
+  if (!Array.isArray(streams)) return '';
+  return streams.map(item => (item && typeof item.text === 'string' ? item.text : '')).join('\n');
+}
+
+async function runGodbolt({ code, input, language }) {
+  const isC = language === 'c';
+  const compilerId = isC ? 'cg142' : 'g142';
+  const userArguments = isC ? '-std=c11 -O2' : '-std=c++17 -O2';
+  const url = `https://godbolt.org/api/compiler/${compilerId}/compile`;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), GODBOLT_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        source: code || '',
+        options: {
+          userArguments,
+          executeParameters: {
+            args: '',
+            stdin: input || '',
+          },
+          compilerOptions: {
+            executorRequest: true,
+          },
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: `Godbolt HTTP ${res.status}` };
+    }
+
+    const data = await res.json();
+    const build = data.buildResult;
+
+    if (build && build.code !== 0) {
+      const details = (
+        formatGodboltStreams(build.stderr) ||
+        formatGodboltStreams(build.stdout) ||
+        'Unknown compiler error'
+      ).trim();
+      return {
+        ok: true,
+        status: 200,
+        body: { error: `Compilation Error:\n${details}`, executor: 'godbolt' },
+      };
+    }
+
+    if (data.timedOut) {
+      return {
+        ok: true,
+        status: 200,
+        body: { error: 'Runtime Error:\nTime Limit Exceeded', executor: 'godbolt' },
+      };
+    }
+
+    if (data.code !== 0) {
+      const stderr = formatGodboltStreams(data.stderr).trim();
+      const reason = `Exit code ${data.code ?? 'unknown'}`;
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          error: stderr ? `Runtime Error:\n${reason}\n${stderr}` : `Runtime Error:\n${reason}`,
+          executor: 'godbolt',
+        },
+      };
+    }
+
+    const stdout = formatGodboltStreams(data.stdout);
+    const time = typeof data.execTime === 'number' ? (data.execTime / 1000).toFixed(3) : '0.000';
+    return {
+      ok: true,
+      status: 200,
+      body: { output: stdout, time, executor: 'godbolt' },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: err.name === 'AbortError' ? 504 : 502,
+      error: err.name === 'AbortError' ? 'Godbolt timed out' : err.message,
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function runWandbox({ code, input, language }) {
+  const isC = language === 'c';
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), WANDBOX_TIMEOUT_MS);
+  const start = Date.now();
+
+  try {
+    const res = await fetch('https://wandbox.org/api/compile.json', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        compiler: isC ? 'gcc-head-c' : 'gcc-head',
+        code: code || '',
+        options: isC ? 'c11,O2' : 'c++17,O2',
+        stdin: input || '',
+      }),
+    });
+
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: `Wandbox HTTP ${res.status}` };
+    }
+
+    const data = await res.json();
+    const compileErr = (data.compiler_error || '').trim();
+    const exitStatus = data.status;
+
+    if (compileErr && (!data.program_output && exitStatus !== '0')) {
+      return {
+        ok: true,
+        status: 200,
+        body: { error: `Compilation Error:\n${compileErr}`, executor: 'wandbox' },
+      };
+    }
+
+    if (data.signal || (exitStatus !== undefined && exitStatus !== '0' && exitStatus !== 0)) {
+      const reason = data.signal
+        ? `Terminated by signal ${data.signal}`
+        : `Exit code ${exitStatus ?? 'unknown'}`;
+      const details = (data.program_error || compileErr || '').trim();
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          error: details ? `Runtime Error:\n${reason}\n${details}` : `Runtime Error:\n${reason}`,
+          executor: 'wandbox',
+        },
+      };
+    }
+
+    const elapsed = ((Date.now() - start) / 1000).toFixed(3);
+    return {
+      ok: true,
+      status: 200,
+      body: { output: data.program_output || '', time: elapsed, executor: 'wandbox' },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: err.name === 'AbortError' ? 504 : 502,
+      error: err.name === 'AbortError' ? 'Wandbox timed out' : err.message,
+    };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -148,104 +297,31 @@ export async function POST(req) {
       return NextResponse.json({ error: 'No code provided.' }, { status: 400 });
     }
 
-    const mapped = LANGUAGE_MAP[language];
-    const languageId = mapped ? mapped.judge0Id : 54;
-
-    const headers = { 'Content-Type': 'application/json' };
-    if (JUDGE0_API_KEY) {
-      if (JUDGE0_API_HOST.includes('rapidapi')) {
-        headers['X-RapidAPI-Key'] = JUDGE0_API_KEY;
-        headers['X-RapidAPI-Host'] = JUDGE0_API_HOST;
-      } else {
-        headers['Authorization'] = `Token ${JUDGE0_API_KEY}`;
-      }
+    const godboltRes = await runGodbolt({ code, input, language });
+    if (godboltRes.ok) {
+      return NextResponse.json(godboltRes.body, { status: godboltRes.status });
     }
 
-    const JUDGE0_URL = `https://${JUDGE0_API_HOST}/submissions?base64_encoded=true&wait=true`;
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), JUDGE0_TIMEOUT_MS);
-
-    let response;
-    let judge0Failure = null;
-    try {
-      response = await fetch(JUDGE0_URL, {
-        method: 'POST',
-        headers,
-        signal: controller.signal,
-        body: JSON.stringify({
-          source_code: Buffer.from(code).toString('base64'),
-          language_id: languageId,
-          stdin: Buffer.from(input || '').toString('base64'),
-        }),
-      });
-    } catch (fetchErr) {
-      judge0Failure = fetchErr;
-    } finally {
-      clearTimeout(timeoutId);
+    console.warn(`[Compile API] Godbolt failed (${godboltRes.error}), falling back to Wandbox.`);
+    const wandboxRes = await runWandbox({ code, input, language });
+    if (wandboxRes.ok) {
+      return NextResponse.json(wandboxRes.body, { status: wandboxRes.status });
     }
 
-    if (judge0Failure) {
-      const isTimeout = judge0Failure.name === 'AbortError';
-      if (isLocalCompilerAllowed()) {
-        console.warn(
-          `[Compile API] Judge0 ${isTimeout ? 'timed out' : 'unreachable'}, falling back to local compiler.`
-        );
-        const localRes = await runLocalCompiler({ code, input, language });
+    if (isLocalCompilerAllowed()) {
+      console.warn(
+        `[Compile API] Wandbox failed (${wandboxRes.error}), falling back to local compiler.`
+      );
+      const localRes = await runLocalCompiler({ code, input, language });
+      if (localRes.ok) {
         return NextResponse.json(localRes.body, { status: localRes.status });
       }
-      return NextResponse.json(
-        {
-          error: isTimeout
-            ? 'Executor Error: Request timed out (Judge0 CE unavailable)'
-            : 'Executor Error: Unable to reach Judge0 CE',
-        },
-        { status: isTimeout ? 504 : 502 }
-      );
     }
 
-    if (!response.ok) {
-      const rawText = await response.text().catch(() => '');
-      if (response.status >= 500 && isLocalCompilerAllowed()) {
-        console.warn(
-          `[Compile API] Judge0 returned HTTP ${response.status}, falling back to local compiler.`
-        );
-        const localRes = await runLocalCompiler({ code, input, language });
-        return NextResponse.json(localRes.body, { status: localRes.status });
-      }
-      return NextResponse.json(
-        { error: formatExecutorError(response.status, rawText) },
-        { status: response.status >= 500 ? 502 : response.status }
-      );
-    }
-
-    const result = await response.json();
-
-    const decodeBase64 = str => {
-      if (!str) return str;
-      try {
-        return Buffer.from(str, 'base64').toString('utf-8');
-      } catch {
-        return str;
-      }
-    };
-
-    if (result.status && result.status.id === 6) {
-      return NextResponse.json({
-        error: `Compilation Error:\n${decodeBase64(result.compile_output) || 'Unknown compiler error'}`,
-      });
-    }
-
-    if (result.status && ![3, 4].includes(result.status.id)) {
-      let errorMsg = `Runtime Error: ${result.status.description}`;
-      if (result.stderr) errorMsg += `\n${decodeBase64(result.stderr)}`;
-      if (result.message) errorMsg += `\n${decodeBase64(result.message)}`;
-      return NextResponse.json({ error: errorMsg });
-    }
-
-    return NextResponse.json({
-      output: decodeBase64(result.stdout) || '',
-      time: result.time || 0,
-    });
+    return NextResponse.json(
+      { error: `Executor Error: All remote executors unavailable (${godboltRes.error}; ${wandboxRes.error})` },
+      { status: godboltRes.status === 504 && wandboxRes.status === 504 ? 504 : 502 }
+    );
   } catch (err) {
     console.error('Execution API error:', err);
     return NextResponse.json({ error: `Execution failed: ${err.message}` }, { status: 500 });
