@@ -2,6 +2,8 @@
 
 import { useState, useCallback, useRef } from 'react';
 
+const AI_REQUEST_TIMEOUT_MS = 25000;
+
 export const useAiAssistant = () => {
   const [loadingAction, setLoadingAction] = useState(null);
   const [aiError, setAiError] = useState(null);
@@ -17,6 +19,13 @@ export const useAiAssistant = () => {
       inFlightRef.current = true;
       setLoadingAction(action);
       setAiError(null);
+
+      const controller = new AbortController();
+      let timedOut = false;
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, AI_REQUEST_TIMEOUT_MS);
 
       try {
         const payload = {
@@ -48,6 +57,7 @@ export const useAiAssistant = () => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
+          signal: controller.signal,
         });
 
         let data = null;
@@ -58,9 +68,12 @@ export const useAiAssistant = () => {
         }
 
         if (!response.ok) {
+          const fallbackMessage =
+            response.status === 429
+              ? 'Too many requests. Please wait a moment and try again.'
+              : `AI request failed (${response.status}).`;
           const message =
-            (data && typeof data.error === 'string' && data.error) ||
-            `AI request failed (${response.status}).`;
+            (data && typeof data.error === 'string' && data.error.trim()) || fallbackMessage;
           setAiError(message);
           return { error: message };
         }
@@ -73,10 +86,14 @@ export const useAiAssistant = () => {
 
         return data;
       } catch (err) {
-        const message = err?.message || 'Unable to reach AI service.';
+        const message =
+          timedOut || err?.name === 'AbortError'
+            ? 'Request timed out. Please try again.'
+            : err?.message || 'Unable to reach AI service.';
         setAiError(message);
         return { error: message };
       } finally {
+        clearTimeout(timeoutId);
         inFlightRef.current = false;
         setLoadingAction(null);
       }

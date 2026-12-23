@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { PROMPTS, ROUTER_PROMPT, SUMMARIZER_PROMPT } from '@/app/utils/aiPrompts';
+import { PROMPTS, ROUTER_PROMPT, SUMMARIZER_PROMPT, UI_CONTROL_SCHEMA } from '@/app/utils/aiPrompts';
 import { isDefaultOrTrivialCode, stripDefaultBoilerplateComment } from '@/app/utils/constants';
 import { formatShortcutsForPrompt } from '@/app/utils/shortcuts';
 
@@ -25,10 +25,12 @@ const GROQ_HEAVY_MODELS = [
   ),
 ];
 
-const REQUEST_TIMEOUT_MS = 20000;
-const ROUTER_TIMEOUT_MS = 6000;
-const SUMMARIZER_TIMEOUT_MS = 5000;
+const REQUEST_TIMEOUT_MS = 18000;
+const ROUTER_TIMEOUT_MS = 4000;
+const SUMMARIZER_TIMEOUT_MS = 4000;
 const MAX_HISTORY_MESSAGES = 16;
+const MAX_TEST_CASES = 5;
+const MAX_RETRY_AFTER_MS = 1500;
 
 const SCHEMA_INSTRUCTIONS = `You must return ONLY a valid JSON object with NO surrounding markdown or extra commentary, strictly matching this schema:
 {
@@ -36,7 +38,7 @@ const SCHEMA_INSTRUCTIONS = `You must return ONLY a valid JSON object with NO su
   "actions": {
     "notes": { "mode": "keep" | "replace" | "append", "content": "markdown notes string (may include safe inline <svg>) or null" },
     "code": { "mode": "keep" | "replace", "content": "raw code in requested language or null" },
-    "testCases": { "mode": "keep" | "replace" | "append", "items": [{ "input": "args separated by space", "output": "expected return value" }] | null },
+    "testCases": { "mode": "keep" | "replace" | "append", "items": [{ "input": "args separated by space", "output": "expected return value" }] | null }, // max 4-5 items (never 6+)
     "complexity": "T: O(...) | S: O(...) or null",
     "runCode": false,
     "editorCommand": "undo" | "redo" | "format" | "focus" | "selectAll" | null,
@@ -109,7 +111,7 @@ async function summarizeOlderTurns({ apiKey, existingSummary, olderTurns }) {
       apiKey,
       model: GROQ_FAST_MODELS[0],
       timeoutMs: SUMMARIZER_TIMEOUT_MS,
-      maxTokens: 200,
+      maxTokens: 220,
       messages: [
         { role: 'system', content: SUMMARIZER_PROMPT },
         { role: 'user', content: userContent },
@@ -187,7 +189,7 @@ function applyHeuristicTier(prompt, action, routerResult, hasError) {
     action === 'solution' ||
     ['problem', 'solution', 'interview'].includes(intent) ||
     (intent === 'debug' && hasError) ||
-    /\b(svg|diagram|draw|visual|interview|brute\s+to\s+optimal|full\s+solution|give\s+me\s+a\s+problem|load\s+problem)\b/.test(
+    /\b(leetcode|lc\s*#?\d+|codeforces|cf\s*\d+[a-z]?|neetcode|gfg|geeksforgeeks|hackerrank|atcoder|svg|diagram|draw|visual|interview|brute\s+to\s+optimal|full\s+solution|(?:give\s+me|load|setup|new)\s+(?:a\s+)?problem)\b/.test(
       text
     );
 
@@ -207,6 +209,23 @@ function applyHeuristicTier(prompt, action, routerResult, hasError) {
   }
 
   return complexity;
+}
+
+function parseRetryAfterMs(headerVal) {
+  if (!headerVal) return null;
+  const num = Number(headerVal);
+  if (Number.isFinite(num) && num >= 0) {
+    return Math.round(num * 1000);
+  }
+  const dateMs = Date.parse(headerVal);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, dateMs - Date.now());
+  }
+  return null;
+}
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 async function callGroq({
@@ -242,6 +261,9 @@ async function callGroq({
       const errText = await res.text().catch(() => '');
       const err = new Error(`Groq HTTP ${res.status}: ${errText}`);
       err.status = res.status;
+      if (res.status === 429) {
+        err.retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
+      }
       throw err;
     }
 
@@ -250,6 +272,160 @@ async function callGroq({
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+function isProblemLoadPrompt(prompt) {
+  const text = (prompt || '').toLowerCase().trim();
+  if (!text) return false;
+  return (
+    /\b(?:leetcode|lc)\s*(?:#\s*)?\d+\b/.test(text) ||
+    /\b(?:codeforces|cf)\s*(?:#\s*)?\d+[a-z]?\d*\b/.test(text) ||
+    /\b(?:neetcode|gfg|geeksforgeeks|hackerrank|atcoder)\b/.test(text) ||
+    /\b(?:load|setup|set\s+up|fetch|open|start|practice|new)\s+(?:a\s+|me\s+)?(?:lc|leetcode|problem|question)\b/.test(
+      text
+    ) ||
+    /\b(?:give\s+me|show\s+me)\s+(?:a\s+)?(?:lc|leetcode|coding|dsa)?\s*problem\b/.test(text) ||
+    /^\s*(?:lc|leetcode)\s+[a-z0-9]/.test(text)
+  );
+}
+
+function classifyLocally({ prompt, action, context, historyLength }) {
+  const testCases = Array.isArray(context.testCases) ? context.testCases : [];
+  const hasOutput = testCases.some(tc => tc?.output || tc?.expectedOutput || tc?.status);
+  const hasError = testCases.some(
+    tc => tc?.status === 'error' || tc?.status === 'fail' || tc?.status === 'failed'
+  );
+  const text = (prompt || '').toLowerCase().trim();
+
+  // 1. Problem-loading prompts (or explicit search action)
+  if (action === 'search' || (action === 'chat' && isProblemLoadPrompt(text))) {
+    return {
+      complexity: 'heavy',
+      intent: 'problem',
+      needs: {
+        code: true,
+        notes: true,
+        testCases: true,
+        input: true,
+        output: true,
+        history: false,
+        uiState: false,
+        shortcuts: false,
+      },
+      runCodeFirst: false,
+      hasError,
+      routedBy: 'local',
+      effectiveAction: 'search',
+    };
+  }
+
+  // Only bypass Layer 2 on chat action for the remaining deterministic rules
+  if (action !== 'chat' || !text) {
+    return null;
+  }
+
+  // 2. Test-case-only prompts
+  if (isTestCaseOnlyPrompt(text)) {
+    return {
+      complexity: 'fast',
+      intent: 'chat',
+      needs: {
+        code: true,
+        notes: false,
+        testCases: true,
+        input: true,
+        output: true,
+        history: false,
+        uiState: false,
+        shortcuts: false,
+      },
+      runCodeFirst: false,
+      hasError,
+      routedBy: 'local',
+    };
+  }
+
+  // 3. Obvious code-edit / debug / fix / refactor / optimize prompts
+  const isCodeEditPrompt =
+    /\b(fix|debug|refactor|optimi[sz]e|rewrite|implement|write\s+(?:the\s+)?(?:code|function|solution)|solve\s+this|bug|error|wrong\s+answer|tle|mle|segfault|compile\s+error|syntax\s+error|edge\s+case\s+bug)\b/.test(
+      text
+    );
+  const isDiagramOrNotesEdit =
+    /\b(svg|diagram|draw|visuali[sz]e|notes?|update\s+notes|edit\s+notes|fix\s+notes|add\s+to\s+notes|clean\s+up\s+notes|summari[sz]e\s+in\s+notes)\b/.test(
+      text
+    );
+
+  // 4. Obvious quick chat / greeting / hint / complexity-question prompts
+  const isQuickChatPrompt =
+    /^(?:hi|hello|hey|yo|sup|thanks|thank\s+you|thx|ok|okay|cool|nice|got\s+it|great|bye)\b[!.?]*$/i.test(
+      text
+    ) ||
+    /\b(?:hint|nudge|clue|time\s+complexity|space\s+complexity|what(?:'s|\s+is)\s+the\s+(?:time|space|big[\s-]*o|complexity)|big[\s-]*o)\b/.test(
+      text
+    );
+
+  if (isQuickChatPrompt && !isCodeEditPrompt && !isDiagramOrNotesEdit) {
+    return {
+      complexity: 'fast',
+      intent: 'chat',
+      needs: {
+        code: true,
+        notes: false,
+        testCases: false,
+        input: false,
+        output: false,
+        history: historyLength > 0,
+        uiState: false,
+        shortcuts: false,
+      },
+      runCodeFirst: false,
+      hasError,
+      routedBy: 'local',
+    };
+  }
+
+  if (isCodeEditPrompt && !isDiagramOrNotesEdit) {
+    return {
+      complexity: 'heavy',
+      intent: 'chat',
+      needs: {
+        code: true,
+        notes: false,
+        testCases: false,
+        input: hasOutput || hasError,
+        output: hasError,
+        history: historyLength > 0,
+        uiState: false,
+        shortcuts: false,
+      },
+      runCodeFirst: false,
+      hasError,
+      routedBy: 'local',
+    };
+  }
+
+  // 5. Obvious notes-edit / diagram prompts
+  if (isDiagramOrNotesEdit && !isCodeEditPrompt) {
+    return {
+      complexity: 'fast',
+      intent: 'chat',
+      needs: {
+        code: false,
+        notes: true,
+        testCases: false,
+        input: false,
+        output: false,
+        history: historyLength > 0,
+        uiState: false,
+        shortcuts: false,
+      },
+      runCodeFirst: false,
+      hasError,
+      routedBy: 'local',
+    };
+  }
+
+  return null;
 }
 
 async function routeContext({ apiKey, prompt, action, context, historyLength }) {
@@ -263,6 +439,7 @@ async function routeContext({ apiKey, prompt, action, context, historyLength }) 
     needs: {
       code: true,
       notes: true,
+      testCases: true,
       input: true,
       output: true,
       history: historyLength > 0,
@@ -271,24 +448,8 @@ async function routeContext({ apiKey, prompt, action, context, historyLength }) 
     },
     runCodeFirst: false,
     hasError,
+    routedBy: 'fallback',
   };
-
-  if (action === 'search') {
-    return {
-      ...fallback,
-      complexity: 'heavy',
-      intent: 'problem',
-      needs: {
-        code: true,
-        notes: true,
-        input: false,
-        output: false,
-        history: historyLength > 0,
-        uiState: false,
-        shortcuts: false,
-      },
-    };
-  }
 
   const wordCount = (prompt || '').trim() ? (prompt || '').trim().split(/\s+/).length : 0;
   const summary = [
@@ -310,7 +471,7 @@ async function routeContext({ apiKey, prompt, action, context, historyLength }) 
         apiKey,
         model,
         timeoutMs: ROUTER_TIMEOUT_MS,
-        maxTokens: 250,
+        maxTokens: 180,
         messages: [
           { role: 'system', content: ROUTER_PROMPT },
           { role: 'user', content: summary },
@@ -329,6 +490,7 @@ async function routeContext({ apiKey, prompt, action, context, historyLength }) 
         needs: {
           code: Boolean(needs.code) || needsCorrectionContext,
           notes: Boolean(needs.notes) || (context.notes || '').trim().length > 0,
+          testCases: Boolean(needs.input && needs.output),
           input: Boolean(needs.input),
           output: Boolean(needs.output),
           history: historyLength > 0 && (Boolean(needs.history) || needsCorrectionContext),
@@ -337,11 +499,61 @@ async function routeContext({ apiKey, prompt, action, context, historyLength }) 
         },
         runCodeFirst: Boolean(parsed.runCodeFirst),
         hasError,
+        routedBy: 'llm',
       };
       result.complexity = applyHeuristicTier(prompt, action, result, hasError);
       return result;
     } catch (err) {
       console.warn(`[AI Route] Context router (${model}) failed: ${err.status || err.message}`);
+      if (err?.status === 401 || err?.status === 403) {
+        throw err;
+      }
+      if (err?.status === 429) {
+        if (err.retryAfterMs != null && err.retryAfterMs <= MAX_RETRY_AFTER_MS) {
+          await sleep(err.retryAfterMs);
+          try {
+            const rawRetry = await callGroq({
+              apiKey,
+              model,
+              timeoutMs: ROUTER_TIMEOUT_MS,
+              maxTokens: 180,
+              messages: [
+                { role: 'system', content: ROUTER_PROMPT },
+                { role: 'user', content: summary },
+              ],
+            });
+            if (rawRetry) {
+              const parsed = parseJsonResponse(rawRetry);
+              const needs = parsed.needs && typeof parsed.needs === 'object' ? parsed.needs : {};
+              const result = {
+                complexity: parsed.complexity === 'fast' ? 'fast' : 'heavy',
+                intent: typeof parsed.intent === 'string' ? parsed.intent : 'chat',
+                needs: {
+                  code: Boolean(needs.code),
+                  notes: Boolean(needs.notes) || (context.notes || '').trim().length > 0,
+                  testCases: Boolean(needs.input && needs.output),
+                  input: Boolean(needs.input),
+                  output: Boolean(needs.output),
+                  history: historyLength > 0 && Boolean(needs.history),
+                  uiState: Boolean(context.uiState) && Boolean(needs.uiState),
+                  shortcuts: Boolean(needs.shortcuts),
+                },
+                runCodeFirst: Boolean(parsed.runCodeFirst),
+                hasError,
+                routedBy: 'llm',
+              };
+              result.complexity = applyHeuristicTier(prompt, action, result, hasError);
+              return result;
+            }
+          } catch (retryErr) {
+            throw retryErr;
+          }
+        }
+        throw err;
+      }
+      if (err?.status === 404) {
+        continue;
+      }
     }
   }
 
@@ -380,7 +592,9 @@ function buildContextMessage({ prompt, action, context, needs }) {
   }
 
   const testCases = Array.isArray(context.testCases) ? context.testCases : [];
-  if (needs.input && needs.output) {
+  const wantsInput = Boolean(needs.input || needs.testCases);
+  const wantsOutput = Boolean(needs.output || needs.testCases);
+  if (wantsInput && wantsOutput) {
     read.push('input', 'output');
     const compact = testCases
       .map(
@@ -389,11 +603,11 @@ function buildContextMessage({ prompt, action, context, needs }) {
       )
       .join('\n');
     parts.push(`<test_cases_context>\n${compact || '(none)'}\n</test_cases_context>`);
-  } else if (needs.input) {
+  } else if (wantsInput) {
     read.push('input');
     const compact = testCases.map((tc, i) => `Case ${i + 1}: input=${tc?.input ?? ''}`).join('\n');
     parts.push(`<test_inputs_context>\n${compact || '(none)'}\n</test_inputs_context>`);
-  } else if (needs.output) {
+  } else if (wantsOutput) {
     read.push('output');
     const compact = testCases
       .map(
@@ -464,13 +678,16 @@ function normalizeResponse({
   prompt,
   context,
   normalizedAction,
+  routed,
   modelTier,
+  usedModel,
   runCodeFirst,
   chatSummary,
 }) {
   const rawActions = parsed.actions && typeof parsed.actions === 'object' ? parsed.actions : {};
   const legacyPlan = parsed.plan && typeof parsed.plan === 'object' ? parsed.plan : {};
-  const testCaseOnly = normalizedAction === 'chat' && isTestCaseOnlyPrompt(prompt);
+  const isProblemLoad = normalizedAction === 'search' || routed?.intent === 'problem';
+  const testCaseOnly = !isProblemLoad && normalizedAction === 'chat' && isTestCaseOnlyPrompt(prompt);
 
   const rawNotesObj =
     rawActions.notes && typeof rawActions.notes === 'object' ? rawActions.notes : null;
@@ -484,12 +701,16 @@ function normalizeResponse({
   const rawNotesMode = normalizeMode(
     rawNotesObj?.mode || legacyPlan.notesAction,
     ['keep', 'replace', 'append'],
-    normalizedAction === 'search' && sanitizedNotes ? 'replace' : 'keep'
+    isProblemLoad && sanitizedNotes ? 'replace' : 'keep'
   );
+  const promotedNotesMode =
+    isProblemLoad && sanitizedNotes && rawNotesMode === 'keep' ? 'replace' : rawNotesMode;
   const notesMode =
-    testCaseOnly || !sanitizedNotes || (rawNotesContent && RAW_CONTEXT_LEAK_RE.test(rawNotesContent) && sanitizedNotes.length < 20)
+    testCaseOnly ||
+    !sanitizedNotes ||
+    (rawNotesContent && RAW_CONTEXT_LEAK_RE.test(rawNotesContent) && sanitizedNotes.length < 20)
       ? 'keep'
-      : rawNotesMode;
+      : promotedNotesMode;
   const finalNotes = notesMode === 'keep' ? null : sanitizedNotes;
 
   const editorCommand = normalizeEnum(rawActions.editorCommand, [
@@ -512,10 +733,12 @@ function normalizeResponse({
   const rawCodeMode = normalizeMode(
     rawCodeObj?.mode || legacyPlan.codeAction,
     ['keep', 'replace'],
-    normalizedAction === 'search' && codeContent ? 'replace' : 'keep'
+    isProblemLoad && codeContent ? 'replace' : 'keep'
   );
   const isRevertCmd = editorCommand === 'undo' || editorCommand === 'redo';
-  const codeMode = isRevertCmd ? 'keep' : rawCodeMode;
+  const promotedCodeMode =
+    isProblemLoad && codeContent && rawCodeMode === 'keep' ? 'replace' : rawCodeMode;
+  const codeMode = isRevertCmd || !codeContent ? 'keep' : promotedCodeMode;
   const finalCode = codeMode === 'keep' ? null : codeContent;
 
   const rawTcObj =
@@ -529,16 +752,23 @@ function normalizeResponse({
     rawItems && rawItems.length > 0
       ? rawItems
           .filter(tc => tc && typeof tc === 'object')
+          .slice(0, MAX_TEST_CASES)
           .map(tc => ({
             input: tc.input != null ? String(tc.input) : '',
             output: tc.output != null ? String(tc.output) : '',
           }))
       : null;
-  const tcMode = normalizeMode(
+  const rawTcMode = normalizeMode(
     rawTcObj?.mode || legacyPlan.testCasesAction,
     ['keep', 'replace', 'append'],
-    tcItems && normalizedAction === 'search' ? 'replace' : 'keep'
+    tcItems && isProblemLoad ? 'replace' : 'keep'
   );
+  const tcMode =
+    !tcItems || tcItems.length === 0
+      ? 'keep'
+      : isProblemLoad && rawTcMode === 'keep'
+        ? 'replace'
+        : rawTcMode;
   const finalTestCases = tcMode === 'keep' ? null : tcItems;
 
   const rawComplexity =
@@ -569,6 +799,11 @@ function normalizeResponse({
 
   return {
     modelTier,
+    meta: {
+      model: usedModel || null,
+      tier: modelTier,
+      routedBy: routed?.routedBy || 'local',
+    },
     runCodeFirst: Boolean(runCodeFirst),
     chatSummary: typeof chatSummary === 'string' ? chatSummary : '',
     read,
@@ -623,9 +858,19 @@ export async function POST(req) {
     }
 
     const normalizedAction = PROMPTS[action] ? action : 'chat';
-    const systemPrompt = PROMPTS[normalizedAction];
     const allHistory = sanitizeHistory(history);
     const incomingSummary = typeof chatSummary === 'string' ? chatSummary.trim() : '';
+
+    // Layer 1: Deterministic router (0ms, 0 extra tokens)
+    const localRoute = classifyLocally({
+      prompt,
+      action: normalizedAction,
+      context,
+      historyLength: allHistory.length + (incomingSummary ? 1 : 0),
+    });
+
+    const effectiveAction = localRoute?.effectiveAction || normalizedAction;
+    const isProblemLoad = effectiveAction === 'search' || localRoute?.intent === 'problem';
 
     let updatedSummary = incomingSummary;
     let recentHistory = allHistory;
@@ -633,12 +878,14 @@ export async function POST(req) {
       const overflowCount = allHistory.length - MAX_HISTORY_MESSAGES;
       const olderTurns = allHistory.slice(0, overflowCount);
       recentHistory = allHistory.slice(overflowCount);
-      updatedSummary = await summarizeOlderTurns({
-        apiKey,
-        existingSummary: incomingSummary,
-        olderTurns,
-      });
-    } else if (shouldSummarize === true && allHistory.length > 0) {
+      if (!isProblemLoad) {
+        updatedSummary = await summarizeOlderTurns({
+          apiKey,
+          existingSummary: incomingSummary,
+          olderTurns,
+        });
+      }
+    } else if (shouldSummarize === true && allHistory.length > 0 && !isProblemLoad) {
       updatedSummary = await summarizeOlderTurns({
         apiKey,
         existingSummary: incomingSummary,
@@ -646,20 +893,35 @@ export async function POST(req) {
       });
     }
 
-    const routed = await routeContext({
-      apiKey,
-      prompt,
-      action: normalizedAction,
-      context,
-      historyLength: recentHistory.length + (updatedSummary ? 1 : 0),
-    });
+    // Layer 2: LLM router only when Layer 1 couldn't classify unambiguously
+    const routed =
+      localRoute ||
+      (await routeContext({
+        apiKey,
+        prompt,
+        action: effectiveAction,
+        context,
+        historyLength: recentHistory.length + (updatedSummary ? 1 : 0),
+      }));
 
-    const modelTier = routed.complexity === 'fast' ? 'fast' : 'heavy';
+    const finalAction = routed.intent === 'problem' ? 'search' : effectiveAction;
+    const finalIsProblemLoad = finalAction === 'search' || routed.intent === 'problem';
+    const baseSystemPrompt = PROMPTS[finalAction] || PROMPTS.chat;
+    const includeUiSchema =
+      Boolean(routed.needs?.uiState) ||
+      Boolean(routed.needs?.shortcuts) ||
+      routed.intent === 'ui' ||
+      routed.intent === 'shortcuts';
+    const systemPrompt = includeUiSchema
+      ? `${baseSystemPrompt}\n\n${UI_CONTROL_SCHEMA}`
+      : baseSystemPrompt;
+    const modelTier = finalIsProblemLoad || routed.complexity === 'heavy' ? 'heavy' : 'fast';
     const models = modelTier === 'fast' ? GROQ_FAST_MODELS : GROQ_HEAVY_MODELS;
+    const maxTokens = finalIsProblemLoad || modelTier === 'heavy' ? 2600 : 1400;
 
     const { userMessage, read } = buildContextMessage({
       prompt,
-      action: normalizedAction,
+      action: finalAction,
       context,
       needs: routed.needs,
     });
@@ -676,7 +938,9 @@ export async function POST(req) {
     ];
 
     let parsed = null;
+    let usedModel = null;
     let lastError = null;
+    let retriedRateLimit = false;
 
     for (const model of models) {
       try {
@@ -685,17 +949,55 @@ export async function POST(req) {
           model,
           messages,
           timeoutMs: REQUEST_TIMEOUT_MS,
+          maxTokens,
         });
         if (!rawText) {
           lastError = new Error(`No content returned from Groq model ${model}`);
           continue;
         }
         parsed = parseJsonResponse(rawText);
+        usedModel = model;
         break;
       } catch (err) {
         lastError = err;
         console.warn(`[AI Route] Groq model ${model} failed (${err.status || err.message})`);
-        continue;
+
+        if (err?.status === 401 || err?.status === 403) {
+          throw err;
+        }
+
+        if (err?.status === 429) {
+          if (
+            !retriedRateLimit &&
+            err.retryAfterMs != null &&
+            err.retryAfterMs <= MAX_RETRY_AFTER_MS
+          ) {
+            retriedRateLimit = true;
+            await sleep(err.retryAfterMs);
+            try {
+              const retryRaw = await callGroq({
+                apiKey,
+                model,
+                messages,
+                timeoutMs: REQUEST_TIMEOUT_MS,
+                maxTokens,
+              });
+              if (retryRaw) {
+                parsed = parseJsonResponse(retryRaw);
+                usedModel = model;
+                break;
+              }
+            } catch (retryErr) {
+              lastError = retryErr;
+              throw retryErr;
+            }
+          }
+          throw err;
+        }
+
+        if (err?.status === 404) {
+          continue;
+        }
       }
     }
 
@@ -708,8 +1010,10 @@ export async function POST(req) {
       read,
       prompt,
       context,
-      normalizedAction,
+      normalizedAction: finalAction,
+      routed,
       modelTier,
+      usedModel,
       runCodeFirst: routed.runCodeFirst,
       chatSummary: updatedSummary,
     });

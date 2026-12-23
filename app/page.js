@@ -84,6 +84,11 @@ export default function Page() {
   const { run, isRunning, globalError, clearError } = useCodeExecution();
   const { ask, loadingAction, aiError, clearAiError } = useAiAssistant();
   const timer = useTimer();
+  const activeTabIdRef = useRef(activeTabId);
+
+  useEffect(() => {
+    activeTabIdRef.current = activeTabId;
+  }, [activeTabId]);
 
   const getLeftPctForRightPx = useCallback(minRightPx => {
     const totalWidth = mainRowRef.current?.getBoundingClientRect().width || 0;
@@ -502,7 +507,9 @@ export default function Page() {
     const editorCommand = actions.editorCommand || null;
     const isRevertCmd = editorCommand === 'undo' || editorCommand === 'redo';
 
-    if (editorCommand && targetTabId === activeTabId) {
+    const isTargetTabActive = targetTabId === activeTabIdRef.current;
+
+    if (editorCommand && isTargetTabActive) {
       editorApiRef.current?.runCommand(editorCommand);
     }
 
@@ -514,8 +521,11 @@ export default function Page() {
         finalCode = stripDefaultBoilerplateComment(finalCode);
       }
       if (finalCode.trim() !== (targetTab.code || '').trim()) {
-        if (targetTabId === activeTabId && editorApiRef.current?.applyEdit) {
-          editorApiRef.current.applyEdit(finalCode);
+        if (targetTabId === activeTabIdRef.current) {
+          const applied = editorApiRef.current?.applyEdit?.(finalCode);
+          if (!applied) {
+            updates.code = finalCode;
+          }
         } else {
           updates.code = finalCode;
         }
@@ -583,7 +593,11 @@ export default function Page() {
 
     let replyText = result.reply || result.thought || 'Done.';
 
-    if ((result.runCodeFirst || actions.runCode) && !isRunning) {
+    if (
+      (result.runCodeFirst || actions.runCode) &&
+      !isRunning &&
+      targetTabId === activeTabIdRef.current
+    ) {
       const tabToRun = { ...targetTab, ...updates };
       const runResult = await run(tabToRun, updateTestCase);
       const runSummary = summarizeRunResult(runResult);
