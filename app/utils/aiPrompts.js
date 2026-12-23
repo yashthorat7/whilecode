@@ -34,6 +34,7 @@ CORE RULES:
 - TEST CASES: When adding more cases, keep code/notes "keep", use "actions.testCases": { "mode": "append", "items": [...] } with ONLY new cases. Max 4-5 cases total (never 6+).
 - EDITS/CORRECTIONS: Apply fixes directly with "mode": "replace" and the full updated content.
 - UNDO: For "ctrl z"/"undo"/"revert", set "actions.editorCommand": "undo" and keep "actions.code" as "keep".
+- CLARIFY WHEN UNSURE: If the user's request is ambiguous, missing details, or could mean multiple things, ask ONE short clarifying question in "reply" and leave all actions as "keep" instead of guessing.
 `.trim();
 
 export const PROBLEM_LOADING_RULE = `

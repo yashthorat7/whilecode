@@ -297,7 +297,6 @@ function classifyLocally({ prompt, action, context, historyLength }) {
   );
   const text = (prompt || '').toLowerCase().trim();
 
-  // 1. Problem-loading prompts (or explicit search action)
   if (action === 'search' || (action === 'chat' && isProblemLoadPrompt(text))) {
     return {
       complexity: 'heavy',
@@ -319,12 +318,10 @@ function classifyLocally({ prompt, action, context, historyLength }) {
     };
   }
 
-  // Only bypass Layer 2 on chat action for the remaining deterministic rules
   if (action !== 'chat' || !text) {
     return null;
   }
 
-  // 2. Test-case-only prompts
   if (isTestCaseOnlyPrompt(text)) {
     return {
       complexity: 'fast',
@@ -345,7 +342,6 @@ function classifyLocally({ prompt, action, context, historyLength }) {
     };
   }
 
-  // 3. Obvious code-edit / debug / fix / refactor / optimize prompts
   const isCodeEditPrompt =
     /\b(fix|debug|refactor|optimi[sz]e|rewrite|implement|write\s+(?:the\s+)?(?:code|function|solution)|solve\s+this|bug|error|wrong\s+answer|tle|mle|segfault|compile\s+error|syntax\s+error|edge\s+case\s+bug)\b/.test(
       text
@@ -355,7 +351,6 @@ function classifyLocally({ prompt, action, context, historyLength }) {
       text
     );
 
-  // 4. Obvious quick chat / greeting / hint / complexity-question prompts
   const isQuickChatPrompt =
     /^(?:hi|hello|hey|yo|sup|thanks|thank\s+you|thx|ok|okay|cool|nice|got\s+it|great|bye)\b[!.?]*$/i.test(
       text
@@ -404,7 +399,6 @@ function classifyLocally({ prompt, action, context, historyLength }) {
     };
   }
 
-  // 5. Obvious notes-edit / diagram prompts
   if (isDiagramOrNotesEdit && !isCodeEditPrompt) {
     return {
       complexity: 'fast',
@@ -426,6 +420,34 @@ function classifyLocally({ prompt, action, context, historyLength }) {
   }
 
   return null;
+}
+
+function parseRouteResult(raw, { prompt, action, context, historyLength, hasError }) {
+  const parsed = parseJsonResponse(raw);
+  const needs = parsed.needs && typeof parsed.needs === 'object' ? parsed.needs : {};
+  const needsCorrectionContext =
+    /\b(ctrl\+?z|cmd\+?z|undo|revert|redo|previous\s+code|go\s+back|wrong|mistake|fix\s+that)\b/i.test(
+      prompt || ''
+    );
+  const result = {
+    complexity: parsed.complexity === 'fast' ? 'fast' : 'heavy',
+    intent: typeof parsed.intent === 'string' ? parsed.intent : 'chat',
+    needs: {
+      code: Boolean(needs.code) || needsCorrectionContext,
+      notes: Boolean(needs.notes) || (context.notes || '').trim().length > 0,
+      testCases: Boolean(needs.input && needs.output),
+      input: Boolean(needs.input),
+      output: Boolean(needs.output),
+      history: historyLength > 0 && (Boolean(needs.history) || needsCorrectionContext),
+      uiState: Boolean(context.uiState) && Boolean(needs.uiState),
+      shortcuts: Boolean(needs.shortcuts),
+    },
+    runCodeFirst: Boolean(parsed.runCodeFirst),
+    hasError,
+    routedBy: 'llm',
+  };
+  result.complexity = applyHeuristicTier(prompt, action, result, hasError);
+  return result;
 }
 
 async function routeContext({ apiKey, prompt, action, context, historyLength }) {
@@ -478,31 +500,7 @@ async function routeContext({ apiKey, prompt, action, context, historyLength }) 
         ],
       });
       if (!raw) continue;
-      const parsed = parseJsonResponse(raw);
-      const needs = parsed.needs && typeof parsed.needs === 'object' ? parsed.needs : {};
-      const needsCorrectionContext =
-        /\b(ctrl\+?z|cmd\+?z|undo|revert|redo|previous\s+code|go\s+back|wrong|mistake|fix\s+that)\b/i.test(
-          prompt || ''
-        );
-      const result = {
-        complexity: parsed.complexity === 'fast' ? 'fast' : 'heavy',
-        intent: typeof parsed.intent === 'string' ? parsed.intent : 'chat',
-        needs: {
-          code: Boolean(needs.code) || needsCorrectionContext,
-          notes: Boolean(needs.notes) || (context.notes || '').trim().length > 0,
-          testCases: Boolean(needs.input && needs.output),
-          input: Boolean(needs.input),
-          output: Boolean(needs.output),
-          history: historyLength > 0 && (Boolean(needs.history) || needsCorrectionContext),
-          uiState: Boolean(context.uiState) && Boolean(needs.uiState),
-          shortcuts: Boolean(needs.shortcuts),
-        },
-        runCodeFirst: Boolean(parsed.runCodeFirst),
-        hasError,
-        routedBy: 'llm',
-      };
-      result.complexity = applyHeuristicTier(prompt, action, result, hasError);
-      return result;
+      return parseRouteResult(raw, { prompt, action, context, historyLength, hasError });
     } catch (err) {
       console.warn(`[AI Route] Context router (${model}) failed: ${err.status || err.message}`);
       if (err?.status === 401 || err?.status === 403) {
@@ -511,42 +509,18 @@ async function routeContext({ apiKey, prompt, action, context, historyLength }) 
       if (err?.status === 429) {
         if (err.retryAfterMs != null && err.retryAfterMs <= MAX_RETRY_AFTER_MS) {
           await sleep(err.retryAfterMs);
-          try {
-            const rawRetry = await callGroq({
-              apiKey,
-              model,
-              timeoutMs: ROUTER_TIMEOUT_MS,
-              maxTokens: 180,
-              messages: [
-                { role: 'system', content: ROUTER_PROMPT },
-                { role: 'user', content: summary },
-              ],
-            });
-            if (rawRetry) {
-              const parsed = parseJsonResponse(rawRetry);
-              const needs = parsed.needs && typeof parsed.needs === 'object' ? parsed.needs : {};
-              const result = {
-                complexity: parsed.complexity === 'fast' ? 'fast' : 'heavy',
-                intent: typeof parsed.intent === 'string' ? parsed.intent : 'chat',
-                needs: {
-                  code: Boolean(needs.code),
-                  notes: Boolean(needs.notes) || (context.notes || '').trim().length > 0,
-                  testCases: Boolean(needs.input && needs.output),
-                  input: Boolean(needs.input),
-                  output: Boolean(needs.output),
-                  history: historyLength > 0 && Boolean(needs.history),
-                  uiState: Boolean(context.uiState) && Boolean(needs.uiState),
-                  shortcuts: Boolean(needs.shortcuts),
-                },
-                runCodeFirst: Boolean(parsed.runCodeFirst),
-                hasError,
-                routedBy: 'llm',
-              };
-              result.complexity = applyHeuristicTier(prompt, action, result, hasError);
-              return result;
-            }
-          } catch (retryErr) {
-            throw retryErr;
+          const rawRetry = await callGroq({
+            apiKey,
+            model,
+            timeoutMs: ROUTER_TIMEOUT_MS,
+            maxTokens: 180,
+            messages: [
+              { role: 'system', content: ROUTER_PROMPT },
+              { role: 'user', content: summary },
+            ],
+          });
+          if (rawRetry) {
+            return parseRouteResult(rawRetry, { prompt, action, context, historyLength, hasError });
           }
         }
         throw err;
@@ -861,7 +835,6 @@ export async function POST(req) {
     const allHistory = sanitizeHistory(history);
     const incomingSummary = typeof chatSummary === 'string' ? chatSummary.trim() : '';
 
-    // Layer 1: Deterministic router (0ms, 0 extra tokens)
     const localRoute = classifyLocally({
       prompt,
       action: normalizedAction,
@@ -893,7 +866,6 @@ export async function POST(req) {
       });
     }
 
-    // Layer 2: LLM router only when Layer 1 couldn't classify unambiguously
     const routed =
       localRoute ||
       (await routeContext({
