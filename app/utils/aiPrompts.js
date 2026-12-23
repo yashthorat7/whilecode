@@ -71,7 +71,7 @@ ENVIRONMENT:
 - C++ already includes <bits/stdc++.h>, "using namespace std;", and ListNode/TreeNode. Write standalone functions only (NO class Solution unless OOP design, NO #include, NO using namespace std, NO std::, NO int main()).
 - First line of returned code MUST be a 2-4 word title comment (e.g. "// Reverse Integer"), no problem numbers/tags.
 - Never wrap "actions.code.content" in markdown code fences.
-- Test case "input": space-separated args (arrays [1,2,3], matrices [[1,2],[3,4]], unquoted strings). "output": exact expected return value.
+- Test case "input": space-separated args with natural formatting (arrays [1,2,3], matrices [[1,2],[3,4]], strings in double quotes "abc", string arrays ["a","b"]). "output": exact expected return value with brackets for arrays ([0,1], ["a","b"]) and double quotes for strings ("fl", "").
 `.trim();
 
 export const UI_CONTROL_SCHEMA = `

@@ -121,6 +121,14 @@ export default function AiChatPanel({
   const endRef = useRef(null);
   const internalRef = useRef(null);
   const inputRef = composerRef || internalRef;
+  const historyIdxRef = useRef(-1);
+  const draftRef = useRef('');
+
+  const getUserHistory = () =>
+    messages
+      .filter(m => m.role === 'user' && typeof m.content === 'string' && m.content.trim())
+      .map(m => m.content)
+      .reverse();
 
   useEffect(() => {
     if (!isCollapsed && endRef.current) {
@@ -139,6 +147,8 @@ export default function AiChatPanel({
     const trimmed = input.trim();
     if (!trimmed || loading) return;
     setInput('');
+    historyIdxRef.current = -1;
+    draftRef.current = '';
     onSend(trimmed);
   };
 
@@ -218,11 +228,42 @@ export default function AiChatPanel({
             <textarea
               ref={inputRef}
               value={input}
-              onChange={e => setInput(e.target.value)}
+              onChange={e => {
+                historyIdxRef.current = -1;
+                setInput(e.target.value);
+              }}
               onKeyDown={e => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   handleSubmit();
+                  return;
+                }
+                const el = e.currentTarget;
+                if (e.key === 'ArrowUp') {
+                  if (input.slice(0, el.selectionStart).includes('\n')) return;
+                  const history = getUserHistory();
+                  if (history.length === 0) return;
+                  if (historyIdxRef.current === -1) draftRef.current = input;
+                  const nextIdx = Math.min(historyIdxRef.current + 1, history.length - 1);
+                  if (nextIdx === historyIdxRef.current && historyIdxRef.current !== -1) return;
+                  e.preventDefault();
+                  historyIdxRef.current = nextIdx;
+                  const nextText = history[nextIdx];
+                  setInput(nextText);
+                  requestAnimationFrame(() => {
+                    el.setSelectionRange(nextText.length, nextText.length);
+                  });
+                } else if (e.key === 'ArrowDown' && historyIdxRef.current !== -1) {
+                  if (input.slice(el.selectionEnd).includes('\n')) return;
+                  e.preventDefault();
+                  const history = getUserHistory();
+                  const nextIdx = historyIdxRef.current - 1;
+                  historyIdxRef.current = nextIdx;
+                  const nextText = nextIdx === -1 ? draftRef.current : history[nextIdx];
+                  setInput(nextText);
+                  requestAnimationFrame(() => {
+                    el.setSelectionRange(nextText.length, nextText.length);
+                  });
                 }
               }}
               rows={1}

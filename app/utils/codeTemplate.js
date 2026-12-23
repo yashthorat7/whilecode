@@ -10,6 +10,18 @@ template<typename T> ostream& operator<<(ostream& os, const vector<T>& v) {
 template<typename T1, typename T2> ostream& operator<<(ostream& os, const pair<T1,T2>& p) {
     return os << "(" << p.first << ", " << p.second << ")";
 }
+template<typename T> void writeVal(ostream& os, const T& x) { os << x; }
+inline void writeVal(ostream& os, const string& s) { os << '"' << s << '"'; }
+inline void writeVal(ostream& os, const char* s) { os << '"' << (s ? s : "") << '"'; }
+inline void writeVal(ostream& os, char c) { os << '\\'' << c << '\\''; }
+template<typename T> void writeVal(ostream& os, const vector<T>& v) {
+    os << "[";
+    for (size_t i = 0; i < v.size(); ++i) { if (i) os << ","; writeVal(os, v[i]); }
+    os << "]";
+}
+template<typename T1, typename T2> void writeVal(ostream& os, const pair<T1,T2>& p) {
+    os << "["; writeVal(os, p.first); os << ","; writeVal(os, p.second); os << "]";
+}
 
 template<typename T> bool read(T& x, istream& in = cin);
 bool read(bool& x, istream& in = cin);
@@ -376,7 +388,7 @@ function generateClassWrapper(classCode, className) {
       const isVoid = m.returnType === 'void' || m.returnType.endsWith(' void');
       const body = isVoid
         ? `obj->${m.name}(${argsCall}); cout << "null";`
-        : `cout << obj->${m.name}(${argsCall});`;
+        : `writeVal(cout, obj->${m.name}(${argsCall}));`;
       return `                else if (cmd == "${m.name}" && p.size() == ${m.args.length}) { ${body} }`;
     })
     .join('\n');
@@ -460,7 +472,7 @@ function generateCppWrapper(userCode, hasSolutionClass = false) {
 
   const call = `${hasSolutionClass ? 'Solution().' : ''}${sig.name}(${sig.args.map(a => a.name).join(', ')})`;
   const isVoid = sig.returnType === 'void' || sig.returnType.endsWith(' void');
-  wrapper += isVoid ? `        ${call};\n` : `        cout << ${call} << endl;\n`;
+  wrapper += isVoid ? `        ${call};\n` : `        writeVal(cout, ${call}); cout << endl;\n`;
   wrapper += `        cout << "${DELIMITER}" << endl;\n    }\n    return 0;\n}`;
   return { code: wrapper, lineOffset: prefix.split('\n').length - 1 };
 }

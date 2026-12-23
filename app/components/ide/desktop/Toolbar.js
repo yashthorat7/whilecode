@@ -35,7 +35,7 @@ export default function Toolbar({
             <button
               type="button"
               onClick={timer.toggleRunning}
-              className={`flex h-full items-center pr-2 font-mono text-xs tabular-nums transition-opacity duration-150 ${
+              className={`flex h-full items-center pr-2 pt-px font-mono text-xs leading-none tabular-nums transition-opacity duration-150 ${
                 timer.isExpanded ? 'opacity-100' : 'pointer-events-none opacity-0'
               }`}
               style={{ color: timer.isRunning ? 'var(--text-primary)' : 'var(--text-muted)' }}
