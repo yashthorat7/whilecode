@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
-import { PROMPTS, ROUTER_PROMPT, SUMMARIZER_PROMPT, UI_CONTROL_SCHEMA } from '@/app/utils/aiPrompts';
+import {
+  PROMPTS,
+  ROUTER_PROMPT,
+  SUMMARIZER_PROMPT,
+  UI_CONTROL_SCHEMA,
+} from '@/app/utils/aiPrompts';
 import { isDefaultOrTrivialCode, stripDefaultBoilerplateComment } from '@/app/utils/constants';
 import { formatShortcutsForPrompt } from '@/app/utils/shortcuts';
 
@@ -200,7 +205,9 @@ function applyHeuristicTier(prompt, action, routerResult, hasError) {
       /^\s*(ctrl\+?z|cmd\+?z|undo|redo|ctrl\+?y|format(\s+code)?|focus(\s+editor)?)\s*$/i.test(
         text
       ) ||
-      (wordCount > 0 && wordCount <= 6 && !/\b(code|solve|implement|debug|fix|explain)\b/.test(text)));
+      (wordCount > 0 &&
+        wordCount <= 6 &&
+        !/\b(code|solve|implement|debug|fix|explain)\b/.test(text)));
 
   if (forceHeavy) {
     complexity = 'heavy';
@@ -228,13 +235,7 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function callGroq({
-  apiKey,
-  model,
-  messages,
-  timeoutMs = REQUEST_TIMEOUT_MS,
-  maxTokens,
-}) {
+async function callGroq({ apiKey, model, messages, timeoutMs = REQUEST_TIMEOUT_MS, maxTokens }) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -453,7 +454,9 @@ function parseRouteResult(raw, { prompt, action, context, historyLength, hasErro
 async function routeContext({ apiKey, prompt, action, context, historyLength }) {
   const testCases = Array.isArray(context.testCases) ? context.testCases : [];
   const hasOutput = testCases.some(tc => tc?.output || tc?.expectedOutput || tc?.status);
-  const hasError = testCases.some(tc => tc?.status === 'error' || tc?.status === 'fail' || tc?.status === 'failed');
+  const hasError = testCases.some(
+    tc => tc?.status === 'error' || tc?.status === 'fail' || tc?.status === 'failed'
+  );
 
   const fallback = {
     complexity: action === 'search' || action === 'solution' ? 'heavy' : 'fast',
@@ -661,7 +664,8 @@ function normalizeResponse({
   const rawActions = parsed.actions && typeof parsed.actions === 'object' ? parsed.actions : {};
   const legacyPlan = parsed.plan && typeof parsed.plan === 'object' ? parsed.plan : {};
   const isProblemLoad = normalizedAction === 'search' || routed?.intent === 'problem';
-  const testCaseOnly = !isProblemLoad && normalizedAction === 'chat' && isTestCaseOnlyPrompt(prompt);
+  const testCaseOnly =
+    !isProblemLoad && normalizedAction === 'chat' && isTestCaseOnlyPrompt(prompt);
 
   const rawNotesObj =
     rawActions.notes && typeof rawActions.notes === 'object' ? rawActions.notes : null;
@@ -694,7 +698,8 @@ function normalizeResponse({
     'focus',
     'selectAll',
   ]);
-  const rawCodeObj = rawActions.code && typeof rawActions.code === 'object' ? rawActions.code : null;
+  const rawCodeObj =
+    rawActions.code && typeof rawActions.code === 'object' ? rawActions.code : null;
   let codeContent =
     typeof rawCodeObj?.content === 'string'
       ? stripCodeFences(rawCodeObj.content)

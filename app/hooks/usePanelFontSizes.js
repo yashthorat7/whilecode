@@ -42,7 +42,8 @@ export function usePanelFontSizes() {
           });
         }
       }
-    } catch {} finally {
+    } catch {
+    } finally {
       hydratedRef.current = true;
     }
   }, []);

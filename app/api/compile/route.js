@@ -243,7 +243,7 @@ async function runWandbox({ code, input, language }) {
     const compileErr = (data.compiler_error || '').trim();
     const exitStatus = data.status;
 
-    if (compileErr && (!data.program_output && exitStatus !== '0')) {
+    if (compileErr && !data.program_output && exitStatus !== '0') {
       return {
         ok: true,
         status: 200,
@@ -319,7 +319,9 @@ export async function POST(req) {
     }
 
     return NextResponse.json(
-      { error: `Executor Error: All remote executors unavailable (${godboltRes.error}; ${wandboxRes.error})` },
+      {
+        error: `Executor Error: All remote executors unavailable (${godboltRes.error}; ${wandboxRes.error})`,
+      },
       { status: godboltRes.status === 504 && wandboxRes.status === 504 ? 504 : 502 }
     );
   } catch (err) {
