@@ -18,18 +18,22 @@
 
 ### 🤖 Ultra-Fast Algorithm Mentor (Powered by Groq LPUs)
 
-- **Sub-Second Problem & Code Generation**: Integrated with **Groq's LPU Inference Engine** (`qwen/qwen3.8-27b` and `openai/gpt-oss-120b`), delivering responses in **700ms – 1.6s** at 500+ tokens/sec.
-- **Generous Free-Tier Quota**: Operates on Groq's high-throughput free tier offering **1,000 requests/day** and **30 requests/minute** with zero 503 traffic-spike timeouts.
-- **Complexity Focus**: Actively breaks down your algorithmic code into absolute Big-O metrics, analyzing operations against $T: O(N)$ limits and space against $S: O(1)$ boundaries.
-- **JSON-Synchronized Test Cases**: The AI seamlessly pushes corner-case arrays directly into your IDE's internal state—catching bounds errors before you even hit run.
-- **Clean Editor-Ready Formatting**: Outputs structured problem specifications free of markdown asterisks and emojis, designed specifically for clean display in competitive programming plain-text notes.
+- **Smart 2-Layer Routing**: Instant deterministic Layer 1 routing (`classifyLocally`) handles problem loads (e.g. `"LeetCode 7"`), test-case additions, quick Q&A/hints, code edits, and notes edits in **0ms with zero extra API calls**. A lightweight Layer 2 LLM router runs only for genuinely ambiguous prompts.
+- **Model Tiering & Rate-Limit Resilience**: Automatically picks fast Groq models (`openai/gpt-oss-20b`) for quick queries and heavy models (`openai/gpt-oss-120b`) for problem setup, debugging, and code generation, with `Retry-After` handling, `401`/`403` short-circuiting, and strict `max_tokens` / timeout guards.
+- **One-Prompt Problem Setup**: Typing `"LeetCode 7"` or `"Codeforces 4A"` directly fills structured **Notes** (goal, I/O format, constraints, assumptions, hints — no spoilers), a **starter code template**, and **4 test cases (max 5)** combining standard examples with tricky Submit-failing edge cases.
+- **Per-Tab Context Memory**: Each tab keeps its own isolated chat history and rolling summary in `localStorage`, with stale tab-switch guards so in-flight AI responses never overwrite the wrong editor.
+- **Complexity Focus**: Breaks down your algorithmic code into explicit Big-O metrics ($T: O(N)$, $S: O(1)$).
+
+### 📝 Live Markdown Notes & Productivity
+
+- **Live Markdown Editor**: Switch seamlessly between rendered Markdown (`md`) and raw editing (`raw`), with support for safe inline monochrome `<svg>` diagrams that adapt to dark and light themes.
+- **Ctrl+Scroll Per-Panel Font Sizing**: Hold `Ctrl`/`Cmd` and scroll over any panel (`Editor`, `Input/Output`, `Notes`, `AI Chat`) to resize that panel independently (`10–24px`), persisted automatically.
+- **Built-in Timer & Shortcuts**: Integrated session timer (`start`/`pause`/`reset`) and keyboard shortcut overlay, all controllable manually or via AI chat commands.
 
 ### 💻 Rapid Algorithm Implementation
 
-- **Full Monaco Support**: Leverage VS Code's core with blistering fast autocomplete, snippet injection, and multi-line cursors.
-- **Contest Tab Management**: Handle up to 12 simultaneous algorithmic solutions internally without losing focus.
-- **Intelligent Naming**: Tabs magically update to reflect your function names or first-line algorithm descriptions, saving raw seconds during intense debugging.
-- **Session Persistence**: Complete persistence via LocalStorage guarantees your recursive trees won't be lost on accidental reloads.
+- **Full Monaco Support**: VS Code's core editor with fast autocomplete, snippet injection, formatting, and real `Ctrl+Z`/`Ctrl+Y` editor commands.
+- **Contest Tab Management**: Handle up to 12 simultaneous solutions with drag-and-drop reordering (`@dnd-kit`), intelligent naming, and full `localStorage` persistence.
 
 ### 📱 Adaptive Mobile Execution
 
@@ -52,8 +56,8 @@
 ### Backend
 
 - **Framework**: Next.js 15 (App Router & API Routes)
-- **AI Inference Engine**: Groq Cloud LPU API (`qwen/qwen3.8-27b` / `openai/gpt-oss-120b`)
-- **Execution Pipeline**: Custom C++ compiler orchestration logic
+- **AI Inference Engine**: Groq Cloud LPU API (`openai/gpt-oss-20b` fast / `openai/gpt-oss-120b` heavy, fallback `qwen/qwen3.8-27b`)
+- **Execution Pipeline**: Godbolt (primary) + Wandbox (fallback) free remote C/C++ executors, with local `g++`/`gcc` fallback in dev
 - **Data Parsing**: Advanced internal abstractions and regex logic for standard output streams
 
 ---
@@ -70,15 +74,18 @@ whilecode/
 │   │   ├── ide/          # Workspace structure (EditorPanel, Output, etc.)
 │   │   └── ui/           # Drag blocks and boundary elements
 │   ├── hooks/            # Core Memory & Event Logic
-│   │   ├── useAiAssistant.js # Complexity evaluation logic
-│   │   ├── useTabs.js        # Scratchpad and algorithm persistence
-│   │   ├── useTheme.js       # System layout toggles
-│   │   └── useCodeExecution.js # Standard Execution Pipeline
+│   │   ├── useAiAssistant.js    # Timeout-safe AI client
+│   │   ├── usePanelFontSizes.js # Ctrl+scroll per-panel font sizing
+│   │   ├── useTabs.js           # Tab & per-tab chat memory persistence
+│   │   ├── useTheme.js          # Dark/light theme toggle
+│   │   ├── useTimer.js          # Session timer state
+│   │   └── useCodeExecution.js  # Standard Execution Pipeline
 │   ├── utils/            # Configurations & CP Wrappers
-│   │   ├── aiPrompts.js      # Structured constraints for the Mentor
-│   │   ├── codeTemplate.js   # The transparent C++ I/O wrapper
-│   │   ├── constants.js      # Global macros
-│   │   └── languageMap.js    # Target environment mapping
+│   │   ├── aiPrompts.js         # Compact structured AI prompts
+│   │   ├── codeTemplate.js      # The transparent C++ I/O wrapper
+│   │   ├── constants.js         # Global constants & storage keys
+│   │   ├── safeMarkup.js        # Safe inline SVG/HTML sanitization
+│   │   └── shortcuts.js         # Keyboard shortcuts registry
 │   ├── globals.css       # Raw Tailwind styling
 │   └── page.js           # Launch environment
 ├── public/               # Essential SVGs and Typographies
@@ -133,9 +140,9 @@ whilecode/
 
 To ensure the AI operates as an advanced CP mentor rather than an answer-spitting bot, the system prompt aggressively structures output. It mandates:
 
-- Providing clean, distraction-free problem statements without asterisks (`**`) or emojis for optimal plain-text readability.
-- Supplying precisely curated arrays of test-case edge inputs (`null` checking, single-element vectors, maximum value integers).
-- Extracting Big-O complexity metrics explicitly ($T: O(N)$, $S: O(1)$) so users understand performance overhead before compilation.
+- **Notes & Problem Setup**: Clean Markdown notes conveying the goal, I/O format, constraints, assumptions, examples, and brief hints (with inline monochrome `<svg>` diagrams when helpful) — no solution spoilers.
+- **Test Cases**: Curated sets of **4 test cases (max 5)** combining standard examples with tricky edge cases that commonly fail on Submit.
+- **Complexity Analysis**: Explicit Big-O metrics ($T: O(N)$, $S: O(1)$) whenever code is analyzed or written.
 
 ### ⚡ Zero-Latency Workflow
 
@@ -168,13 +175,13 @@ WhileCode doesn't just evaluate raw text; it builds a full compilation envelope 
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| POST | `/api/ai` | Resolves problem parameters, inspects edge logic, or supplies hints via Groq (`qwen/qwen3.8-27b`). |
+| POST | `/api/ai` | 2-layer routed AI mentor (fast/heavy Groq models, problem setup, code review, hints, UI commands). |
 
 ### 🔨 Compilation Endpoint
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| POST | `/api/compile` | Encapsulates solution logic into a C++ execution envelope and fires it against target containers. |
+| POST | `/api/compile` | Executes C/C++ code via Godbolt (primary), Wandbox (fallback), or local `g++`/`gcc` in dev. |
 
 ---
 
