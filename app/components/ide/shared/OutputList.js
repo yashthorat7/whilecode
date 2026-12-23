@@ -17,10 +17,10 @@ export default function OutputList({ testCases, globalError, fontSize = 14 }) {
         </div>
       )}
       {testCases.map(tc => (
-        <div key={tc.id} className="flex min-h-[2.2em] items-start px-[0.5em] py-[0.75em]">
+        <div key={tc.id} style={{ fontSize }} className="flex h-[2.5em] items-center px-[0.5em]">
           <div
             style={{ fontSize }}
-            className={`w-full font-mono whitespace-pre-wrap ${STATUS_CLASS[tc.status] || 'output-idle'}`}
+            className={`w-full min-w-0 overflow-x-auto font-mono whitespace-nowrap ${STATUS_CLASS[tc.status] || 'output-idle'}`}
           >
             {tc.output || ''}
           </div>
