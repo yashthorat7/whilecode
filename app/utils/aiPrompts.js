@@ -49,7 +49,11 @@ PROBLEM LOADING (e.g. "LeetCode 7", "lc 7", "Codeforces 4A", "load problem ...")
   6. Brief intuition/edge-case hints (NO full solution spoiler)
   7. Target complexity
   (Add a clean inline monochrome <svg viewBox="..." width="100%" fill="none" stroke="currentColor"> if visual clarity helps; no scripts/styles/external URLs.)
-- "actions.code" ("replace"): clean starter template for active language (NO solution spoiler). Overwrite default/trivial boilerplate.
+- "actions.code" ("replace"): EMPTY starter function stub ONLY (2-4 word title comment + function signature + blank body / minimal placeholder return if non-void). STRICTLY NO algorithm, loops, conditionals, helper logic, or solution code — the user must implement it themselves. Example:
+  // Longest Common Prefix
+  string longestCommonPrefix(vector<string>& strs) {
+      return "";
+  }
 - "actions.testCases" ("replace"): 4 cases (max 5, never "append"): first 2-3 standard examples + last 1-2 tricky edge cases that commonly fail on Submit (overflow, 0, negatives, boundaries, duplicates).
 - "actions.complexity": target "T: O(...) | S: O(...)".
 `.trim();
